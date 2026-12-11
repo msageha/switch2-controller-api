@@ -1,0 +1,22 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["github>dope-corp/.github:renovate-preset#v2.0.0"],
+  "pyenv": {
+    "description": ".python-version の Python の minor は、依存 (nuxbt 等) とツールの対応を確かめてから手で上げる",
+    "enabled": false
+  },
+  "pep621": {
+    "description": "uv.lock の推移的な依存を lock file maintenance で更新する。7 日の猶予は pyproject.toml の exclude-newer で uv が守る",
+    "lockFileMaintenance": { "enabled": true }
+  },
+  "packageRules": [
+    {
+      "description": "lock file maintenance には公開日が無く、minimumReleaseAge を付けると常に pending になるので外す。7 日の猶予は pyproject.toml の exclude-newer で uv が守る",
+      "matchManagers": ["pep621"],
+      "matchUpdateTypes": ["lockFileMaintenance"],
+      "minimumReleaseAge": null,
+      "automerge": true,
+      "automergeType": "pr"
+    }
+  ]
+}
