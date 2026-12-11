@@ -4,21 +4,33 @@ nuxbt の API は multiprocessing の Manager の proxy を共有するので、
 """
 
 import logging
+import math
 import os
 import signal
 import socket
 import threading
 import time
+from collections import deque
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import Any
+from typing import Any, NamedTuple
 
 import dbus.exceptions
 from nuxbt import PRO_CONTROLLER, Nuxbt
 
 from switch2_controller_api.bluez import BluetoothStatus, bluetooth_status, is_bonded
-from switch2_controller_api.errors import AdapterUnavailableError, NotConnectedError
-from switch2_controller_api.nuxbt_patches import CLEAR_INPUT, input_for_connection
+from switch2_controller_api.errors import (
+    AdapterUnavailableError,
+    InputBacklogError,
+    NotConnectedError,
+)
+from switch2_controller_api.macro import CYCLES_PER_SECOND, Macro, release_macro
+from switch2_controller_api.nuxbt_patches import (
+    CLEAR_INPUT,
+    connection_number,
+    finished_input,
+    input_for_connection,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -27,6 +39,15 @@ logger = logging.getLogger(__name__)
 # 続いたら、止まったものとして controller を作り直す。切断の後の nuxbt は reconnect() を 2 回試すので、2 回目の途中で
 # 作り直すことがあるが、作り直した controller が再接続か待ち受けを続ける
 _RECONNECTING_TIMEOUT = 90.0
+# 実行を待つ入力がこの秒数分を超えている間は、新しい入力を受け付けない。nuxbt は受け取った入力を上限なく溜めるので、
+# 実行より速く送り続けると、入力が遅れ続け、controller の process の memory が増え続ける。1 つの入力はこの秒数より長くてよい
+MAX_PENDING_INPUT_SECONDS = 60.0
+
+
+class _PendingInput(NamedTuple):
+    macro_id: str
+    cycles: int
+    sent_at: float
 
 
 class ConnectionState(StrEnum):
@@ -127,6 +148,10 @@ class Controller:
         self._retry_interval = retry_interval
         self._next_retry = 0.0
         self._error: str | None = None
+        # 送った順の、完了を確かめていない入力と、それを送った接続 (controller の index と接続の番号)。
+        # controller の process は、切断と作り直しで積んだ入力を捨てる
+        self._pending_inputs: deque[_PendingInput] = deque()
+        self._pending_connection: tuple[int, int] | None = None
         # watcher が最後に見た controller の index と状態、その状態を見始めた時刻
         self._observed: tuple[int | None, ConnectionState] = (
             None,
@@ -186,9 +211,15 @@ class Controller:
             # 積んだ入力は切断のときに捨てている。再接続を待つ間に送ると、再接続の後に処理され、
             # nuxbt が再接続の中で入れる入力 (待ち受けに戻って接続されたときの L+R) まで消す
             if _connection_state(details) is ConnectionState.CONNECTED:
-                self._nx.macro(
+                macro_id = self._nx.macro(
                     self._index, input_for_connection(details, CLEAR_INPUT), block=False
                 )
+                # controller の process は、捨てた入力の代わりに入力を離す macro を clear と同じ ID で積む
+                self._pending_inputs.clear()
+                self._pending_inputs.append(
+                    _PendingInput(macro_id, release_macro().cycles, time.monotonic())
+                )
+                self._pending_connection = (self._index, connection_number(details))
 
     def status(self) -> Status:
         with self._lock:
@@ -213,19 +244,57 @@ class Controller:
             bluetooth=bluetooth_status(adapter_path, switch_address),
         )
 
-    def send_macro(self, macro: str) -> str:
+    def send_macro(self, macro: Macro) -> str:
         """macro を入力の列に積み、完了を待たずに macro の ID を返す。
 
         :raises NotConnectedError: Switch に接続していない
+        :raises InputBacklogError: 実行を待つ入力が多すぎる
         """
         with self._lock:
             details = self._details()
             state = _connection_state(details)
             if state is not ConnectionState.CONNECTED:
                 raise NotConnectedError(f"controller is {state}")
-            return self._nx.macro(
-                self._index, input_for_connection(details, macro), block=False
+            now = time.monotonic()
+            pending = self._settle_pending_inputs(details, now)
+            if pending > MAX_PENDING_INPUT_SECONDS * CYCLES_PER_SECOND:
+                pending_seconds = pending / CYCLES_PER_SECOND
+                raise InputBacklogError(
+                    f"{pending_seconds:.0f}s of input is waiting; wait or send /api/clear",
+                    retry_after=pending_seconds - MAX_PENDING_INPUT_SECONDS,
+                )
+            macro_id = self._nx.macro(
+                self._index, input_for_connection(details, macro.text), block=False
             )
+            self._pending_inputs.append(_PendingInput(macro_id, macro.cycles, now))
+            return macro_id
+
+    def _settle_pending_inputs(self, details: dict[str, Any], now: float) -> int:
+        """完了した入力と前の接続に送った入力を外し、実行を待つ入力 (実行中の入力の残りを含む) の周期の数の見込みを返す。
+
+        見込みは、controller の process が報告した完了で確かめる。経過した時間だけで減らすと、controller の process が
+        遅れた分 (CPU の不足、長い macro の展開) が見込みに入らず、実際に溜まる入力が上限を超えていく。
+        """
+        connection = (self._index, connection_number(details))
+        if connection != self._pending_connection:
+            self._pending_inputs.clear()
+            self._pending_connection = connection
+        finished_at = 0.0
+        if (finished := finished_input(details)) is not None:
+            finished_id, finished_at = finished
+            if any(entry.macro_id == finished_id for entry in self._pending_inputs):
+                while self._pending_inputs.popleft().macro_id != finished_id:
+                    pass
+        if not self._pending_inputs:
+            return 0
+        # 先頭の入力は、送った時刻と、その前の入力が完了した時刻の遅い方に始まる。経過した分を見込みから引くが、
+        # 完了の報告が無い間は、先頭の入力の見込みより多くは引かない
+        head = self._pending_inputs[0]
+        started_at = max(head.sent_at, finished_at)
+        elapsed = min(
+            max(math.floor((now - started_at) * CYCLES_PER_SECOND), 0), head.cycles
+        )
+        return sum(entry.cycles for entry in self._pending_inputs) - elapsed
 
     def _details(self) -> dict[str, Any] | None:
         """今の controller の nuxbt の state の写し。controller が無ければ None。

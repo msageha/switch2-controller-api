@@ -1,6 +1,7 @@
 """FastAPI アプリ。Controller の起動と停止と、例外から HTTP の応答への変換を行う。"""
 
 import logging
+import math
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 
@@ -11,7 +12,11 @@ from fastapi.responses import JSONResponse
 
 from switch2_controller_api.api import router
 from switch2_controller_api.controller import Controller
-from switch2_controller_api.errors import AdapterUnavailableError, NotConnectedError
+from switch2_controller_api.errors import (
+    AdapterUnavailableError,
+    InputBacklogError,
+    NotConnectedError,
+)
 from switch2_controller_api.settings import settings
 
 # uvicorn は自分の logger しか設定しないので、この API と nuxbt のログを出すために root に handler を置く。
@@ -58,3 +63,12 @@ async def not_connected(_: Request, exc: NotConnectedError) -> JSONResponse:
 @app.exception_handler(AdapterUnavailableError)
 async def adapter_unavailable(_: Request, exc: AdapterUnavailableError) -> JSONResponse:
     return JSONResponse(status_code=503, content={"detail": str(exc)})
+
+
+@app.exception_handler(InputBacklogError)
+async def input_backlog(_: Request, exc: InputBacklogError) -> JSONResponse:
+    return JSONResponse(
+        status_code=429,
+        content={"detail": str(exc)},
+        headers={"Retry-After": str(math.ceil(exc.retry_after))},
+    )
