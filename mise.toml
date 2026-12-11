@@ -41,8 +41,8 @@ run = '''
 set -euo pipefail
 work="$(mktemp -d)"
 trap 'rm -rf "${work}"' EXIT
-bash deploy/stage.sh "${work}/src"
-bash "${work}/src/deploy/build-venv.sh" "${work}/src" "${work}/.venv"
+bash deploy/stage.sh "${work}/stage"
+bash "${work}/stage/deploy/build-venv.sh" "${work}/stage" "${work}/.venv"
 "${work}/.venv/bin/python" -c 'import switch2_controller_api.main'
 # import しないモジュールの依存の欠けも、package の metadata から検出する
 "${work}/.venv/bin/pip" check

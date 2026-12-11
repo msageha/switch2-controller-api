@@ -1095,7 +1095,7 @@ build = [
     { name = "wheel" },
 ]
 dev = [{ name = "ruff", specifier = ">=0.17" }]
-pip = [{ name = "pip", specifier = ">=26.2" }]
+pip = [{ name = "pip", specifier = ">=26.1" }]
 
 [[package]]
 name = "typing-extensions"

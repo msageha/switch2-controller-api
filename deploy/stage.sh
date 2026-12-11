@@ -3,9 +3,10 @@
 # 本番 (mise run deploy) と CI (mise run check-runtime) が同じ一式を使うよう、両方がこれを使う。
 set -euo pipefail
 
-dest="$1"
+mkdir -p "$1"
+dest="$(CDPATH='' cd -- "$1" && pwd)"
+CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 
-mkdir -p "${dest}"
 cp -R src deploy pyproject.toml README.md "${dest}/"
 uv export --quiet --locked --no-dev --no-emit-project --format requirements-txt --output-file "${dest}/requirements.txt"
 uv export --quiet --locked --only-group pip --no-emit-project --format requirements-txt --output-file "${dest}/pip-requirements.txt"
