@@ -334,9 +334,10 @@ nuxbt.controller.input.InputParser.set_protocol_input = (
 )
 
 # 切断の前の入力を再接続の後に実行しないよう、controller の process は切断を検知したら接続の番号を進めて解析済みの入力を捨て、
-# 番号の違う入力を捨てる (input_for_connection)。API の入力を捨てる指示 (CLEAR_INPUT) も、controller の process の中で
-# 処理する。nuxbt が再接続の中で入れる入力 (待ち受けに戻って接続されたときの L+R。Switch が入力を受け付けるのに要る) は
-# macro に属さないまま current_macro_commands に置かれるので、捨てずに残す。
+# 番号の違う入力を捨てる (input_for_connection)。API の入力を捨てる指示 (CLEAR_INPUT) も、ここで処理する。
+# nuxbt が待ち受けに戻って接続し直したときに入れる L+R は、Switch が入力を受け付けるのに要るので、CLEAR_INPUT でも捨てない。
+# L+R は macro に属さない (current_macro_id が None の) まま current_macro_commands に置かれ、API の入力はどれも macro に
+# 属するので、これで見分ける。
 _buffer_macro = nuxbt.controller.input.InputParser.buffer_macro
 
 
