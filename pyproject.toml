@@ -1,0 +1,66 @@
+[project]
+name = "switch2-controller-api"
+version = "0.1.0"
+description = "Local REST API that drives a Nintendo Switch 2 as an emulated Pro Controller over Bluetooth (nuxbt)"
+readme = "README.md"
+requires-python = ">=3.13"
+dependencies = [
+  "fastapi>=0.128",
+  "nuxbt>=3.3.8",
+  "pydantic>=2.12",
+  "pydantic-settings>=2.2",
+  # nuxbt が uvicorn<0.39 を要求する。
+  "uvicorn>=0.38",
+]
+
+[dependency-groups]
+dev = [
+  "ruff>=0.17",
+]
+
+[build-system]
+requires = ["uv_build>=0.13.0,<0.14.0"]
+build-backend = "uv_build"
+
+[tool.ruff.lint]
+select = [
+  "A",
+  "ANN",
+  "ARG",
+  "B",
+  "BLE",
+  "C4",
+  "E",
+  "F",
+  "FAST",
+  "FBT",
+  "I",
+  "N",
+  "PL",
+  "RET",
+  "RUF",
+  "S",
+  "SIM",
+  "TRY",
+  "UP",
+  "W",
+]
+ignore = [
+  # 折り返せない日本語の説明文があるので、行長は formatter の整形だけに任せる。
+  "E501",
+  "TRY003",
+]
+
+[tool.ruff.lint.isort]
+combine-as-imports = true
+
+[tool.uv]
+# 公開から 7 日未満の版を解決に使わない
+exclude-newer = "7 days"
+
+# UV_INDEX_URL やユーザー設定の index-url で uv.lock の取得元が変わらないよう、それらより優先される既定の index を宣言する。
+# UV_DEFAULT_INDEX と、UV_INDEX・ユーザー設定の (explicit でない) 追加の index はこの宣言より先に効くので、設定した環境では変わりうる。
+[[tool.uv.index]]
+name = "flatt"
+url = "https://pypi.flatt.tech/simple/"
+default = true

@@ -1,0 +1,36 @@
+[tools]
+uv = "0.13.10"
+
+[tasks.lint]
+description = "Python のコードを、ファイルを書き換えずに検査する"
+run = [
+  "uv run --locked --only-dev ruff check .",
+  "uv run --locked --only-dev ruff format --check .",
+]
+
+[tasks.format]
+description = "Python のコードの import を並べ替え、整形する (ファイルを書き換える)"
+run = [
+  "uv run --locked --only-dev ruff check --select I --fix .",
+  "uv run --locked --only-dev ruff format .",
+]
+
+[tasks.deploy]
+description = """
+DEPLOY_HOST (ssh の接続先) に API を入れて起動し直す。
+
+接続先は Debian 13 で、Bluetooth のアダプタを持ち、ssh のユーザーが sudo を使えること。
+"""
+run = """
+#!/usr/bin/env bash
+set -euo pipefail
+: "${DEPLOY_HOST:?set DEPLOY_HOST to the ssh destination}"
+staging="$(mktemp -d)"
+trap 'rm -rf "$staging"' EXIT
+uv export --locked --no-dev --no-emit-project --format requirements-txt --output-file "$staging/requirements.txt" >/dev/null
+cp -R src deploy pyproject.toml README.md "$staging/"
+remote_dir=/tmp/switch2-controller-api
+ssh "$DEPLOY_HOST" "rm -rf $remote_dir"
+scp -rq "$staging" "$DEPLOY_HOST:$remote_dir"
+ssh "$DEPLOY_HOST" "sudo bash $remote_dir/deploy/install.sh $remote_dir && rm -rf $remote_dir"
+"""
