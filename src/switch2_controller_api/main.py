@@ -59,7 +59,7 @@ async def reject_cross_site_and_oversized_requests(
 ) -> Response:
     # DNS rebinding では、ブラウザは攻撃者の名前を Host に入れ、攻撃者のページと同じ origin として API に送る。
     # IP アドレスは攻撃者の持つ名前になりえないので、名前は設定したものだけを受け付ける
-    if not _is_allowed_host(request.headers.get("host")):
+    if not _is_allowed_host(request.headers.get("host", "")):
         return JSONResponse(
             status_code=400,
             content={"detail": "host name is not allowed; add it to ALLOWED_HOSTS"},
@@ -81,13 +81,11 @@ async def reject_cross_site_and_oversized_requests(
     return await call_next(request)
 
 
-def _is_allowed_host(host: str | None) -> bool:
+def _is_allowed_host(host: str) -> bool:
     """Host header のホスト名が、IP アドレス・localhost・ALLOWED_HOSTS のどれかか。
 
     request.url は読めない Host を接続を受けた address に置き換えるので、header を直に読む。
     """
-    if host is None:
-        return False
     try:
         authority = urlsplit(f"//{host}")
         hostname, _ = authority.hostname, authority.port
