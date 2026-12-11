@@ -208,8 +208,7 @@ class Controller:
         """実行中と待ち行列の入力を捨て、押している入力を離す。Switch に接続していなければ何もしない。"""
         with self._lock:
             details = self._details()
-            # 積んだ入力は切断のときに捨てている。再接続を待つ間に送ると、再接続の後に処理され、
-            # nuxbt が再接続の中で入れる入力 (待ち受けに戻って接続されたときの L+R) まで消す
+            # 積んだ入力は切断のときに捨てているので、接続していなければ捨てるものが無い
             if _connection_state(details) is ConnectionState.CONNECTED:
                 macro_id = self._nx.macro(
                     self._index, input_for_connection(details, CLEAR_INPUT), block=False

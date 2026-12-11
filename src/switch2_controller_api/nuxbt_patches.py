@@ -334,8 +334,10 @@ nuxbt.controller.input.InputParser.set_protocol_input = (
 )
 
 # 切断の前の入力を再接続の後に実行しないよう、controller の process は切断を検知したら接続の番号を進めて解析済みの入力を捨て、
-# 番号の違う入力を捨てる (input_for_connection)。API から nuxbt の clear_macros を送ると再接続の後に処理され、nuxbt が
-# 再接続の中で入れる入力 (待ち受けに戻って接続されたときの L+R) まで消えるので、controller の process の中で捨てる。
+# 番号の違う入力を捨てる (input_for_connection)。API の入力を捨てる指示 (CLEAR_INPUT) も、ここで処理する。
+# nuxbt が待ち受けに戻って接続し直したときに入れる L+R は、Switch が入力を受け付けるのに要るので、CLEAR_INPUT でも捨てない。
+# L+R は macro に属さない (current_macro_id が None の) まま current_macro_commands に置かれ、API の入力はどれも macro に
+# 属するので、これで見分ける。
 _buffer_macro = nuxbt.controller.input.InputParser.buffer_macro
 
 
@@ -346,7 +348,11 @@ def _buffer_macro_of_current_connection(
     if tag != f"{_CONNECTION_TAG}{getattr(self, '_connection', 0)}":
         return
     if body == CLEAR_INPUT:
+        reconnect_input = (
+            self.current_macro_commands if self.current_macro_id is None else None
+        )
         self.clear_macros()
+        self.current_macro_commands = reconnect_input
         # nuxbt は Queue に届いた指示を周期ごとにまとめて処理するので、clear の直後に届いた入力は同じ周期で始まり、
         # 押していた入力を離した状態が送られないことがある。離した状態で待つ macro を先に積む
         _buffer_macro(self, release_macro().text, macro_id)
