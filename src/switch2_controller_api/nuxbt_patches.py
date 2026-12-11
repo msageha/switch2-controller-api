@@ -7,8 +7,9 @@ fork し、command manager は controller ごとの process を fork して Queu
 差し替えた controller の process は、nuxbt の controller の state に次の key を足す。
 
 - ``pid``: controller の process の pid
-- ``connection``: 接続の番号。切断を検知するたびに 1 進む (``input_for_connection``)
+- ``connection``: 接続の番号。切断を検知するたびに 1 進む
 - ``player_number``: Switch が割り当てた player 番号 (1〜4)。接続している間だけ更新する
+- ``finished_input``: 最後に完了した macro の ID と、完了した時刻
 """
 
 import atexit
@@ -61,6 +62,19 @@ _CONNECTION_TAG = "#connection="
 CLEAR_INPUT = "#clear"
 
 
+def connection_number(controller_state: Mapping[str, Any]) -> int:
+    """``Nuxbt.state`` の controller の state の写しが示す接続の番号。切断を検知するたびに 1 進む。"""
+    return controller_state.get("connection", 0)
+
+
+def finished_input(controller_state: Mapping[str, Any]) -> tuple[str, float] | None:
+    """最後に完了した macro の ID と、完了した時刻 (``time.monotonic()``)。完了した macro が無ければ None。
+
+    時刻は controller の process で読んだもので、monotonic の時計は同じ host の process の間で共通。
+    """
+    return controller_state.get("finished_input")
+
+
 def input_for_connection(controller_state: Mapping[str, Any], macro: str) -> str:
     """``macro`` に、``controller_state`` を読んだときの接続の番号を付けた入力。
 
@@ -71,7 +85,7 @@ def input_for_connection(controller_state: Mapping[str, Any], macro: str) -> str
     ``controller_state`` は ``Nuxbt.state`` の controller の state の写しで、呼び出し元は接続しているかの判断にも
     同じ写しを使う (別々に読むと、間に切断と再接続が挟まりうる)。``macro`` は nuxbt の macro か ``CLEAR_INPUT``。
     """
-    return f"{_CONNECTION_TAG}{controller_state.get('connection', 0)}\n{macro}"
+    return f"{_CONNECTION_TAG}{connection_number(controller_state)}\n{macro}"
 
 
 # nuxbt の既定 (DisplayYesNo) ではなく NoInputNoOutput で agent を登録し、Switch 2 とのペアリングを確認の手順の無い
@@ -275,25 +289,49 @@ nuxbt.controller.input.InputParser.LEFT_STICK_CALIBRATION = {
 }
 
 # nuxbt は完了した macro の ID を state の finished_macros に消さずに積み、完了のたびに全件を Manager の process と往復させる。
-# 長く動かすと完了ごとの処理が report の送信周期 (約 7.6 ms) を超えるので、ID を積ませない (API は macro の完了を待たない)。
-# あわせて、Switch が割り当てた player 番号を state に書く。
+# 長く動かすと完了ごとの処理が report の送信周期 (約 7.6 ms) を超えるので、ID を積ませず、最後に完了した macro の ID と時刻
+# だけを、完了ごとに 1 回書く (finished_input)。あわせて、Switch が割り当てた player 番号を state に書く。
 _set_protocol_input = nuxbt.controller.input.InputParser.set_protocol_input
 
 
-def _set_protocol_input_and_player(
+def _set_protocol_input_and_report_state(
     self: nuxbt.controller.input.InputParser,
     state: MutableMapping[str, object] | None = None,
 ) -> None:
-    # nuxbt は state を finished_macros の更新にだけ使うので、渡さなければ ID を積まない
-    _set_protocol_input(self)
-    # 毎周期 (132 Hz) の IPC を避けるため、player 番号は変わったときだけ書く
+    # nuxbt は macro の最後の行を実行している間に次の macro を読み込み、current_macro_id を次の macro に移すので、
+    # 前の macro の完了が見えない。行を実行している間は次の macro を見せず、最後の行を終えた次の周期に読み込ませる
+    macro_buffer = self.macro_buffer
+    running_step = self.current_macro_commands is not None
+    if running_step:
+        self.macro_buffer = []
+    try:
+        # nuxbt は state を finished_macros の更新にだけ使うので、渡さなければ ID を積まない
+        _set_protocol_input(self)
+    finally:
+        if running_step:
+            self.macro_buffer = macro_buffer
+    if state is None:
+        return
+    # 毎周期 (132 Hz) の IPC を避けるため、どちらも変わったときだけ書く
     player = self.protocol.player_number
-    if state is not None and player != getattr(self, "_reported_player", None):
+    if player != getattr(self, "_reported_player", None):
         state["player_number"] = player
         self._reported_player = player
+    # 完了した macro の ID は、次の macro を始めるか clear_macros するまで current_macro_id に残る
+    macro_id = self.current_macro_id
+    finished = (
+        macro_id is not None
+        and not self.current_macro
+        and not self.current_macro_commands
+    )
+    if finished and macro_id != getattr(self, "_reported_macro_id", None):
+        state["finished_input"] = (macro_id, time.monotonic())
+        self._reported_macro_id = macro_id
 
 
-nuxbt.controller.input.InputParser.set_protocol_input = _set_protocol_input_and_player
+nuxbt.controller.input.InputParser.set_protocol_input = (
+    _set_protocol_input_and_report_state
+)
 
 # 切断の前の入力を再接続の後に実行しないよう、controller の process は切断を検知したら接続の番号を進めて解析済みの入力を捨て、
 # 番号の違う入力を捨てる (input_for_connection)。API から nuxbt の clear_macros を送ると再接続の後に処理され、nuxbt が
@@ -311,7 +349,7 @@ def _buffer_macro_of_current_connection(
         self.clear_macros()
         # nuxbt は Queue に届いた指示を周期ごとにまとめて処理するので、clear の直後に届いた入力は同じ周期で始まり、
         # 押していた入力を離した状態が送られないことがある。離した状態で待つ macro を先に積む
-        _buffer_macro(self, release_macro(), macro_id)
+        _buffer_macro(self, release_macro().text, macro_id)
     else:
         _buffer_macro(self, body, macro_id)
 

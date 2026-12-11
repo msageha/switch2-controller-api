@@ -7,6 +7,7 @@ LOOP と HOLD は展開せずに渡し、nuxbt が macro を始めるときに�
 大きさのまま controller の process に溜まる。
 """
 
+import math
 import re
 from collections.abc import Iterable, Sequence
 from decimal import Decimal
@@ -77,6 +78,8 @@ _HOLD_EDGE_SECONDS = Decimal("0.05")
 # nuxbt は macro の最後の行を終えた次の周期で次の macro を始めるので、入力で終わる macro の後に離した状態を挟み、
 # 続けて積んだ同じ入力が 1 回の長押しにつながらないようにする
 _RELEASE_SECONDS = Decimal("0.05")
+# nuxbt が入力を進める周期の数 (1 秒あたり)
+CYCLES_PER_SECOND = 132
 
 _BUTTON_NAMES = frozenset(_BUTTON_TOKENS.values())
 _STICK_INPUT = re.compile(r"[LR]_STICK@[+-](?:0[0-9]{2}|100)[+-](?:0[0-9]{2}|100)")
@@ -91,6 +94,13 @@ _UNSUPPORTED_CHARACTER = re.compile(r"[^\t\x20-\x7e]")
 
 class InvalidMacroError(ValueError):
     pass
+
+
+class Macro(NamedTuple):
+    """nuxbt に渡す macro と、nuxbt が実行し終えるまでの周期の数の見込み。"""
+
+    text: str
+    cycles: int
 
 
 class _Step(NamedTuple):
@@ -117,7 +127,7 @@ class _Line(NamedTuple):
     tokens: list[str]
 
 
-def compile_macro(source: str) -> str:
+def compile_macro(source: str) -> Macro:
     """macro を検査し、nuxbt が書いたとおりに読める macro に組み直す。展開した最後の行が入力を押していれば、離す行を足す。
 
     :raises InvalidMacroError: 書式に合わない行がある、展開後の行数が 0、または離す行を足した後の行数が MAX_STEPS を超える
@@ -130,29 +140,32 @@ def compile_macro(source: str) -> str:
         nodes.append(_Step((), _RELEASE_SECONDS))
     if _count_steps(nodes) > MAX_STEPS:
         raise InvalidMacroError(f"macro expands to more than {MAX_STEPS} steps")
-    return "\n".join(_render(nodes))
+    return _macro(nodes)
 
 
-def press_macro(buttons: Iterable[Button], *, duration: float) -> str:
+def press_macro(buttons: Iterable[Button], *, duration: float) -> Macro:
     """``buttons`` を同時に ``duration`` 秒押して離す macro。"""
     inputs = _merge_inputs(_BUTTON_TOKENS[button] for button in buttons)
     return _input_then_release_macro(inputs, duration)
 
 
-def stick_macro(stick: Stick, *, x: int, y: int, duration: float) -> str:
+def stick_macro(stick: Stick, *, x: int, y: int, duration: float) -> Macro:
     """``stick`` を (x, y) (-100〜100、右・上が正) に ``duration`` 秒倒して戻す macro。"""
     inputs = (f"{_STICK_TOKENS[stick]}@{x:+04d}{y:+04d}",)
     return _input_then_release_macro(inputs, duration)
 
 
-def release_macro() -> str:
+def release_macro() -> Macro:
     """入力を離したまま待つ macro。押していた入力と次の入力の間に、離した状態を挟む。"""
-    return _format_seconds(_RELEASE_SECONDS)
+    return _macro([_Step((), _RELEASE_SECONDS)])
 
 
-def _input_then_release_macro(inputs: tuple[str, ...], duration: float) -> str:
-    steps = [_Step(inputs, Decimal(str(duration))), _Step((), _RELEASE_SECONDS)]
-    return "\n".join(_render(steps))
+def _input_then_release_macro(inputs: tuple[str, ...], duration: float) -> Macro:
+    return _macro([_Step(inputs, Decimal(str(duration))), _Step((), _RELEASE_SECONDS)])
+
+
+def _macro(nodes: Sequence[_Node]) -> Macro:
+    return Macro("\n".join(_render(nodes)), _count_cycles(nodes))
 
 
 def _logical_lines(source: str) -> list[_Line]:
@@ -286,6 +299,29 @@ def _count_steps(nodes: Iterable[_Node]) -> int:
         if total > MAX_STEPS:
             break
     return total
+
+
+def _count_cycles(nodes: Iterable[_Node]) -> int:
+    """展開した行を nuxbt が実行し終えるまでの周期の数。"""
+    total = 0
+    for node in nodes:
+        match node:
+            case _Step(seconds=seconds):
+                total += _step_cycles(seconds)
+            case _Loop(times=times, body=body):
+                total += times * _count_cycles(body)
+            case _Hold(body=body):
+                total += _count_cycles(body) + 2 * _step_cycles(_HOLD_EDGE_SECONDS)
+    return total
+
+
+def _step_cycles(seconds: Decimal) -> int:
+    # nuxbt は行を始めた周期から周期ごとに経過を見て、秒数を超えたのを見た次の周期で次の行 (次の macro) を始める。
+    # 0 秒の行は始めた周期で超える。経過は周期の中で読むので、秒数が周期の倍数に近いと 1 周期早く超えることがあり、
+    # 多い方で数える
+    if seconds == 0:
+        return 1
+    return math.floor(seconds * CYCLES_PER_SECOND) + 2
 
 
 def _ends_with_input(nodes: Sequence[_Node]) -> bool:

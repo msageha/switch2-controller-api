@@ -1,13 +1,18 @@
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Request, Response
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidateAs
 
-from switch2_controller_api.controller import ConnectionState, Controller
+from switch2_controller_api.controller import (
+    MAX_PENDING_INPUT_SECONDS,
+    ConnectionState,
+    Controller,
+)
 from switch2_controller_api.macro import (
     MAX_STEP_SECONDS,
     MAX_STEPS,
     Button,
+    Macro,
     Stick,
     compile_macro,
     press_macro,
@@ -87,10 +92,14 @@ class StickRequest(BaseModel):
 
 
 class MacroRequest(BaseModel):
-    # 書式の誤りを、ほかの検証の誤りと同じ形の 422 で返すよう、検証の中で組み直す。検証の後の値は nuxbt に渡す macro
-    macro: Annotated[str, AfterValidator(compile_macro)] = Field(
-        min_length=1,
-        max_length=65536,
+    # 書式の誤りを、ほかの検証の誤りと同じ形の 422 で返すよう、文字列として検証した後に組み直す
+    macro: Annotated[
+        Macro,
+        ValidateAs(
+            Annotated[str, StringConstraints(min_length=1, max_length=65536)],
+            compile_macro,
+        ),
+    ] = Field(
         description=(
             "1 行に、同時に入れる入力と、それを続ける秒数を書く (例: `A B 0.1s`、`L_STICK@+100-050 0.5s`、待つだけなら `0.2s`)。"
             "入力は A B X Y L R ZL ZR PLUS MINUS HOME CAPTURE L_STICK_PRESS R_STICK_PRESS DPAD_UP DPAD_DOWN DPAD_LEFT DPAD_RIGHT と、"
@@ -116,8 +125,21 @@ class ErrorResponse(BaseModel):
     detail: str = Field(description="失敗の理由")
 
 
-_NOT_CONNECTED: dict[int | str, dict[str, Any]] = {
-    409: {"model": ErrorResponse, "description": "Switch に接続していない"}
+_INPUT_NOT_ACCEPTED: dict[int | str, dict[str, Any]] = {
+    409: {"model": ErrorResponse, "description": "Switch に接続していない"},
+    429: {
+        "model": ErrorResponse,
+        "description": (
+            f"実行を待つ入力が {MAX_PENDING_INPUT_SECONDS:.0f} 秒分を超えている。"
+            "Retry-After の秒数だけ待つか、/api/clear で捨ててから送り直す"
+        ),
+        "headers": {
+            "Retry-After": {
+                "description": "入力を受け付けられるようになるまでの見込みの秒数",
+                "schema": {"type": "integer"},
+            }
+        },
+    },
 }
 _ADAPTER_UNAVAILABLE: dict[int | str, dict[str, Any]] = {
     503: {
@@ -178,7 +200,7 @@ def disconnect(controller: ControllerDep) -> StatusResponse:
     return status(controller)
 
 
-@router.post("/press", status_code=202, tags=["input"], responses=_NOT_CONNECTED)
+@router.post("/press", status_code=202, tags=["input"], responses=_INPUT_NOT_ACCEPTED)
 def press(controller: ControllerDep, body: PressRequest) -> QueuedResponse:
     return QueuedResponse(
         macro_id=controller.send_macro(
@@ -187,13 +209,13 @@ def press(controller: ControllerDep, body: PressRequest) -> QueuedResponse:
     )
 
 
-@router.post("/stick", status_code=202, tags=["input"], responses=_NOT_CONNECTED)
+@router.post("/stick", status_code=202, tags=["input"], responses=_INPUT_NOT_ACCEPTED)
 def stick(controller: ControllerDep, body: StickRequest) -> QueuedResponse:
     macro = stick_macro(body.stick, x=body.x, y=body.y, duration=body.duration)
     return QueuedResponse(macro_id=controller.send_macro(macro))
 
 
-@router.post("/macro", status_code=202, tags=["input"], responses=_NOT_CONNECTED)
+@router.post("/macro", status_code=202, tags=["input"], responses=_INPUT_NOT_ACCEPTED)
 def macro(controller: ControllerDep, body: MacroRequest) -> QueuedResponse:
     return QueuedResponse(macro_id=controller.send_macro(body.macro))
 
