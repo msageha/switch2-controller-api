@@ -1,0 +1,6 @@
+[default]
+locale = "en-us"
+
+# GObject Introspection の略で、Debian のパッケージ名 (gir1.2-glib-2.0 等) に使われる
+[default.extend-words]
+gir = "gir"

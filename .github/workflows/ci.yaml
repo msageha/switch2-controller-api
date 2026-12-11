@@ -1,0 +1,103 @@
+name: CI
+
+on:
+  # main への変更は PR 経由で入れ、その PR で検証するため push トリガーは置かない
+  pull_request:
+    # closed は、merge や close の後も走り続ける run を concurrency で cancel するためだけに受け、job はすべて skip する
+    types: [opened, synchronize, reopened, closed]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+concurrency:
+  # merge で閉じた PR の closed では github.ref が base ブランチを指すので、PR の run は PR 番号で組む
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+# job の name は required status check の名前になる (reusable workflow を呼ぶ job は "<この job の name> / <本体の job の name>")。
+# 変えるときは ruleset と .github/jactionlint.yaml の required-checks も揃える
+jobs:
+  prek:
+    name: prek
+    if: ${{ github.event.action != 'closed' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # mise.lock があると --locked で install するので、mise.toml と食い違えばここで失敗する
+      - name: Install mise
+        uses: jdx/mise-action@3277a0f272901982804abc53abd93520db809be4 # v5.4.0
+        with:
+          # 省略すると mise-action が公開から 24 時間たった最新版を選ぶので、mise 本体も版を固定して 7 日の猶予をかける
+          # renovate: depName=jdx/mise
+          version: 2026.12.2
+
+      # lint hook (mise run lint) は uv run --locked で動くので、uv.lock と pyproject.toml の不整合もここで失敗する
+      - name: Run prek
+        run: mise run pre-commit
+
+      # hook は commit を GitHub API に依存させないよう offline で動くので、online の検査 (impostor commit 等) はここで行う。
+      # token はこの step にだけ渡す
+      - name: Run zizmor with online audits
+        run: mise exec -- zizmor --persona auditor --strict-collection .
+        env:
+          ZIZMOR_GITHUB_TOKEN: ${{ github.token }}
+
+      # zizmor と同じく online の検査はここで行う。strict: 照会できなかった action を黙って飛ばさない
+      - name: Run jactionlint with online checks
+        run: mise exec -- jactionlint --strict-exit --online=strict
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+
+  # 検査の hook は dev の依存しか入れないので、自動で merge される依存の更新で本番の依存の build や import が
+  # 壊れても prek job では検出できない。本番の Debian 13 の system Python と apt のライブラリで build するよう、container で動かす
+  verify:
+    name: verify
+    if: ${{ github.event.action != 'closed' }}
+    runs-on: ubuntu-latest
+    container:
+      image: debian:13-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # image には apt の package の一覧が無いので、deploy/build-venv.sh の apt-get install の前に取得する。
+      # mise-action は mise 本体を curl で取得する
+      - name: Prepare apt and curl
+        run: |
+          apt-get update -q
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends curl ca-certificates
+
+      # check-runtime が使うのは uv だけなので、ほかのツールと、それを前提にする postinstall の hook (prek install) を省く
+      - name: Install mise
+        uses: jdx/mise-action@3277a0f272901982804abc53abd93520db809be4 # v5.4.0
+        with:
+          # renovate: depName=jdx/mise
+          version: 2026.12.2
+          install_args: uv
+        env:
+          MISE_NO_HOOKS: "1"
+
+      - name: Build and import the runtime dependencies
+        run: mise run --skip-tools check-runtime
+
+  gitleaks:
+    name: gitleaks
+    if: ${{ github.event.action != 'closed' }}
+    permissions:
+      contents: read
+    uses: dope-corp/.github/.github/workflows/reusable-gitleaks.yaml@d1e644716dea1317e4690596678f4822de55047d # v2.0.0
+    with:
+      # renovate: depName=jdx/mise
+      mise-version: 2026.12.2

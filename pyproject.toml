@@ -55,7 +55,7 @@ ignore = [
 combine-as-imports = true
 
 [tool.uv]
-# 公開から 7 日未満の版を解決に使わない
+# Renovate の minimumReleaseAge と揃え、公開から 7 日未満の版を解決に使わない (Renovate の lockFileMaintenance にも効く)
 exclude-newer = "7 days"
 
 # UV_INDEX_URL やユーザー設定の index-url で uv.lock の取得元が変わらないよう、それらより優先される既定の index を宣言する。

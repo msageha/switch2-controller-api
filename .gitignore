@@ -1,7 +1,46 @@
-.venv/
+*
+
+# ディレクトリを追跡するときは、ディレクトリ自体とその下の両方を許可する (`!/<dir>/` と `!/<dir>/**`)。
+# git は無視したディレクトリの中を見ないので、ディレクトリの行だけでは中のファイルが追跡されない
+!/.github/
+!/.github/**/
+!/.github/CODEOWNERS
+!/.github/PULL_REQUEST_TEMPLATE.md
+!/.github/ISSUE_TEMPLATE/config.yml
+!/.github/ISSUE_TEMPLATE/bug_report.yaml
+!/.github/ISSUE_TEMPLATE/feature_request.yaml
+!/.github/jactionlint.yaml
+!/.github/renovate.json
+!/.github/workflows/ci.yaml
+!/.github/workflows/pr-title.yaml
+
+!/.config/
+!/.config/commitlint.config.mjs
+!/.config/dprint.json
+
+!/.gitignore
+!/.gitattributes
+!/.editorconfig
+!/README.md
+!/mise.toml
+!/mise.lock
+!/.pre-commit-config.yaml
+!/typos.toml
+
+!/pyproject.toml
+!/uv.lock
+!/.python-version
+!/src/
+!/src/**
+!/deploy/
+!/deploy/**
+
+# 後に書いた行が優先されるので、許可の行はこの節より上に足す。許可したディレクトリの下でも追跡しない。
+# API の設定は接続先の /etc/switch2-controller-api.env で渡し、.env は使わない
+.env*
+*.local.toml
+*.pem
+*.key
 __pycache__/
 *.py[cod]
-.ruff_cache/
-.env
-.env.*
 .DS_Store

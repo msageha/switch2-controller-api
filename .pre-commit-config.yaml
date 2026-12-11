@@ -1,0 +1,115 @@
+# commitlint を commit-msg stage で動かすため、commit-msg hook も導入する
+default_install_hook_types:
+  - pre-commit
+  - commit-msg
+# stages 未指定の hook は導入した全 hook type で走るため、commit-msg stage で重ねて走らないよう限定する
+default_stages:
+  - pre-commit
+
+repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v6.0.0
+    hooks:
+      - id: trailing-whitespace
+      - id: end-of-file-fixer
+      - id: check-yaml
+      - id: check-json
+      - id: check-toml
+      # mise.lock は拡張子が無く TOML と判定されないので、別に検査する
+      - id: check-toml
+        name: check toml (mise.lock)
+        types: [text]
+        files: (^|/)mise\.lock$
+      # 既定では staged の追加だけを見て、CI の mise run pre-commit では何も検査しないので、渡した全ファイルを検査する
+      - id: check-added-large-files
+        args: [--enforce-all]
+      - id: check-case-conflict
+      - id: check-illegal-windows-names
+      - id: check-executables-have-shebangs
+      - id: check-shebang-scripts-are-executable
+      - id: check-symlinks
+      - id: destroyed-symlinks
+      - id: check-merge-conflict
+      - id: mixed-line-ending
+      # main へは PR 経由で変更するので、main を checkout したままの commit を手元で止める
+      - id: no-commit-to-branch
+        args: [--branch, main]
+  # ツールは mise.toml で pin した版を使う。git hook はシェルの PATH を引き継がないことがあるので、mise exec / mise run で起動する
+  - repo: local
+    hooks:
+      - id: mise-task-docs
+        name: Sync task docs into README.md
+        language: system
+        entry: mise run docs
+        # README.md を手で直してタスク一覧が崩れたときも同期し直す
+        files: ^(mise\.toml|README\.md)$
+        pass_filenames: false
+      - id: dprint-fmt
+        name: Format json/yaml/markdown/toml with dprint
+        language: system
+        # --allow-no-files: 渡されたファイルがすべて .config/dprint.json の excludes に当たるとき
+        # (uv.lock だけの commit 等) に exit 14 (No files found) で失敗しないようにする
+        entry: mise exec -- dprint fmt --allow-no-files
+        types_or: [json, yaml, markdown, toml]
+      # --no-online: 環境変数で online check が有効になっても、commit を GitHub API に依存させない。
+      # required-checks の検査は全 workflow を見るので、ファイルを渡さず、workflow を消すだけの commit でも走らせる
+      - id: jactionlint
+        name: Lint GitHub Actions workflows with jactionlint
+        language: system
+        entry: mise exec -- jactionlint --strict-exit --no-online
+        files: (^\.github/|(^|/)action\.ya?ml$)
+        pass_filenames: false
+        include_deleted: true
+      - id: shellcheck
+        name: Lint shell scripts with shellcheck
+        language: system
+        # jactionlint が run: に適用するのと同じく、optional check もすべて有効にする
+        entry: mise exec -- shellcheck --enable=all
+        types: [shell]
+      - id: typos
+        name: Check spelling with typos
+        language: system
+        # prek はファイル名を直接渡すので、typos.toml の除外を渡したファイルにも適用する
+        entry: mise exec -- typos --force-exclude
+      # --offline: 環境の token を拾っても、commit を GitHub API に依存させない (online audit は CI で行う)。
+      # ファイルを渡すのは、作業ツリー全体を走査すると未追跡の草稿で commit が止まるため
+      - id: zizmor
+        name: Audit GitHub Actions workflows and hook config with zizmor
+        language: system
+        entry: mise exec -- zizmor --persona auditor --strict-collection --offline
+        files: (^\.github/workflows/[^/]+\.ya?ml$|(^|/)action\.ya?ml$|^\.github/dependabot\.ya?ml$|^\.pre-commit-(config|hooks)\.yaml$)
+      # 整形は commit するファイルだけに行う (mise run format はリポジトリ全体を整形し、commit しない未追跡のファイルも書き換える)。
+      # ruff format は import を並べ替えないので、import の並びの規則 (I) の修正を先に適用する
+      - id: ruff-isort
+        name: Sort python imports with ruff
+        language: system
+        entry: mise exec -- uv run --locked --only-dev ruff check --select I --fix
+        types: [python]
+      - id: ruff-format
+        name: Format python with ruff
+        language: system
+        entry: mise exec -- uv run --locked --only-dev ruff format
+        types: [python]
+      # ruff の設定は pyproject.toml にあり、版は uv.lock で決まるので、設定だけの変更でも実行する
+      - id: lint
+        name: Lint python with mise run lint
+        language: system
+        entry: mise run lint
+        files: (\.pyi?$|^(pyproject\.toml|uv\.lock|\.python-version|mise\.toml|mise\.lock)$)
+        pass_filenames: false
+        include_deleted: true
+      # CI の gitleaks job は commit 後の検知なので、commit 前に止めるのはこの hook が担う
+      - id: gitleaks
+        name: Scan staged changes for secrets with gitleaks
+        language: system
+        entry: mise exec -- gitleaks git --pre-commit --redact --staged --verbose
+        pass_filenames: false
+      - id: commitlint
+        name: Lint commit message with commitlint
+        # language: node なので prek が node と依存を隔離環境に入れる。リポジトリに node は要らない
+        language: node
+        additional_dependencies:
+          ["@commitlint/cli@21.3.0", "@commitlint/config-conventional@21.3.0"]
+        # commitlint は .config/ の設定を自動では探さない。prek は commit message のファイルを最後に渡すので、--edit を最後に置く
+        entry: commitlint --config .config/commitlint.config.mjs --edit
+        stages: [commit-msg]

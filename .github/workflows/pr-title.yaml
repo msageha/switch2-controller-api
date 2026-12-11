@@ -1,0 +1,24 @@
+name: PR Title
+
+on:
+  # squash merge の commit title は PR タイトルになるので、タイトルの変更 (edited) でも検査し直す。
+  # required check は head の commit ごとに付くので、push (synchronize) でも検査する
+  pull_request:
+    types: [opened, edited, synchronize, reopened]
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  pr-title:
+    name: pr-title
+    permissions:
+      contents: read
+    uses: dope-corp/.github/.github/workflows/reusable-pr-title.yaml@d1e644716dea1317e4690596678f4822de55047d # v2.0.0
+    with:
+      # 省略すると mise-action が公開から 24 時間たった最新版を選ぶので、mise 本体も版を固定して 7 日の猶予をかける
+      # renovate: depName=jdx/mise
+      mise-version: 2026.12.2

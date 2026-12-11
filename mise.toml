@@ -1,6 +1,20 @@
+# exact version で pin し、latest にしない (Renovate が mise.lock と合わせて更新する)。
+# Python 本体は mise ではなく uv が .python-version に従って取得する。
 [tools]
 uv = "0.13.10"
+prek = "0.5.12"
+jactionlint = "v2.7.0"
+dprint = "0.65.0"
+gitleaks = "8.30.1"
+typos = "1.52.2"
+zizmor = "1.33.1"
+# shellcheck hook と、PATH の shellcheck で run: を検査する jactionlint が使う。ローカルと CI で揃えて pin する
+shellcheck = "0.11.0"
+# template-diff task が使う
+gh = "2.106.0"
 
+# nuxbt が依存する dbus-python と PyGObject は D-Bus 等の native library が無いと build できないので、
+# 手元 (macOS) でも動くよう、検査には dev の依存だけを入れる (--only-dev)。
 [tasks.lint]
 description = "Python のコードを、ファイルを書き換えずに検査する"
 run = [
@@ -10,10 +24,39 @@ run = [
 
 [tasks.format]
 description = "Python のコードの import を並べ替え、整形する (ファイルを書き換える)"
+# ruff format は import を並べ替えないので、import の並びの規則 (I) の修正を先に適用する。
 run = [
   "uv run --locked --only-dev ruff check --select I --fix .",
   "uv run --locked --only-dev ruff format .",
 ]
+
+[tasks.check-runtime]
+description = """
+本番と同じ手順 (uv export と deploy/build-venv.sh) で依存を入れ、API のモジュールを import できるかを確かめる (CI の verify job と同じ)。
+
+Debian 13 で root として実行する (apt で build 用のパッケージを入れる)。
+"""
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+work="$(mktemp -d)"
+trap 'rm -rf "${work}"' EXIT
+uv export --locked --no-dev --no-emit-project --format requirements-txt --output-file "${work}/requirements.txt" >/dev/null
+bash deploy/build-venv.sh "${work}/requirements.txt" . "${work}/.venv"
+"${work}/.venv/bin/python" -c 'import switch2_controller_api.main'
+# import しないモジュールの依存の欠けも、package の metadata から検出する
+"${work}/.venv/bin/pip" check
+'''
+
+[tasks.pre-commit]
+description = "全ファイルに pre-commit の hook を実行する (CI の prek job のうち online の検査を除く部分)"
+# no-commit-to-branch は検証ではないので、main を checkout したままでも検証できるよう外す。
+# SKIP= の環境変数ではなく option で外すのは、Windows の cmd で動かないため
+run = "prek run --all-files --skip no-commit-to-branch"
+
+[tasks.docs]
+description = "README.md のタスク一覧を mise.toml から生成し直す"
+run = "mise generate task-docs --inject --output README.md"
 
 [tasks.deploy]
 description = """
@@ -34,3 +77,48 @@ ssh "$DEPLOY_HOST" "rm -rf $remote_dir"
 scp -rq "$staging" "$DEPLOY_HOST:$remote_dir"
 ssh "$DEPLOY_HOST" "sudo bash $remote_dir/deploy/install.sh $remote_dir && rm -rf $remote_dir"
 """
+
+[tasks.template-diff]
+description = "共通ファイルを dope-corp/template の main と比べて差分を表示する"
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+repo="dope-corp/template"
+# 比べる対象は template の main にあるファイル。README.md / CODEOWNERS / mise.lock はリポジトリごとに書き換えるので比べない
+# 一覧と内容を同じ版で比べ、パスを URL に埋め込まないよう、内容は blob の SHA で取得する
+entries="$(gh api "repos/${repo}/git/trees/main?recursive=1" \
+  --jq '.tree[] | select(.type == "blob") | select(.path != "README.md" and .path != ".github/CODEOWNERS" and .path != "mise.lock") | "\(.sha)\t\(.path)"')"
+upstream="$(mktemp)"
+trap 'rm -f "${upstream}"' EXIT
+failed=0
+while IFS=$'\t' read -r sha f; do
+  if [[ ! -f "${f}" ]]; then
+    echo "!! ${f}: missing locally"
+    continue
+  fi
+  # 取得できないファイルは比べられていないので、最後に失敗にする
+  if ! gh api "repos/${repo}/git/blobs/${sha}" -H 'Accept: application/vnd.github.raw+json' > "${upstream}"; then
+    echo "!! ${f}: fetch failed" >&2
+    failed=1
+    continue
+  fi
+  diff -u --label "template/${f}" --label "${f}" "${upstream}" "${f}" || true
+done <<< "${entries}"
+exit "${failed}"
+'''
+
+[hooks]
+# .venv はここでは作らない: uv sync が古い uv.lock を書き換えると CI の `uv run --locked` が不整合を検出できなくなる。
+# .venv は最初の `uv run --locked` (mise run lint / prek の hook) が uv.lock どおりに作る
+postinstall = "prek install"
+
+[settings]
+lockfile = true
+# 手元の mise use / mise upgrade 等がリモートの候補から版を選ぶとき、公開日を取得できる版のうち公開から 7 日未満のものを選ばない。
+# Renovate の更新の猶予は .github/renovate.json が参照する preset の minimumReleaseAge が、uv の依存の猶予は pyproject.toml の exclude-newer が担う
+minimum_release_age = "7d"
+
+# 手元でも CI の --locked と同じく mise.lock に無い版を拒否する。[settings] の locked はユーザーのグローバルな
+# tool にも効くので、このリポジトリの tool だけに効く tool_config に置く
+[tool_config]
+locked = true

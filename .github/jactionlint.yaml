@@ -1,0 +1,36 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/jdx/jactionlint/main/schema/jactionlint-config.json
+profile: pedantic
+
+rules:
+  # ubuntu-latest は GitHub が新しい image に切り替えるが、job が使うのは mise で pin したツールと git・gh だけで
+  # 影響が小さいので、版を固定して更新の PR を毎回レビューする手間をかけない
+  mutable-runner-label: off
+  # 使う action だけを並べ、新しい action は明示して足す
+  forbidden-uses:
+    allow:
+      - actions/checkout
+      - jdx/mise-action
+      # dope-corp/.github の reusable workflow。リポジトリ名だけのパターンでは reusable workflow に一致しない
+      - dope-corp/.github/.github/workflows/*
+  # 止まった job が runner の時間を使い続けないよう、今の最長の job (prek・verify の 15 分) を上限にする
+  timeout-too-long:
+    max: 15
+
+config-variables: []
+config-secrets: []
+
+# GitHub の ruleset の設定はコードから読めないので、ruleset を設定したら、その required checks と手で揃える。
+# 別リポジトリの reusable workflow が報告する check (gitleaks / gitleaks・pr-title / pr-title) は、jactionlint が中を
+# 確かめられず unreachable-required-check になるので書かない
+required-checks:
+  - name: prek
+    branches: [main]
+  - name: verify
+    branches: [main]
+
+# 外部の runner サービスは使わないので、そのラベルも受け付けない
+self-hosted-runner:
+  providers: []
+
+shellcheck:
+  enable: [all]

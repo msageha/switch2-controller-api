@@ -84,10 +84,83 @@ macro の中では nuxbt の名前 (`A`・`ZL`・`DPAD_UP`・`L_STICK_PRESS`・`
 
 ## 開発
 
+[mise](https://mise.jdx.dev/) を使います。
+
 ```bash
-mise install
-mise run lint    # ruff の検査
-mise run format  # ruff の整形
+mise trust    # このディレクトリの mise.toml を信頼する (初回のみ)
+mise install  # mise.lock で固定した版のツールを入れ、git hook (pre-commit / commit-msg) を登録する
 ```
 
-nuxbt が依存する dbus-python と PyGObject は Linux でしか build できないので、API は Linux で動かして確かめます。
+main を checkout したままの `git commit` は hook が止めるので、作業はブランチで行います。commit 時の hook は整形 (dprint・ruff)・lint (ruff・shellcheck・jactionlint・zizmor・typos)・staged の差分の secret スキャン (gitleaks)・commit message の検査 (commitlint、Conventional Commits) を行います。CI (`.github/workflows/`) は PR ごとに同じ hook を全ファイルに実行し、Debian 13 の container で本番と同じ手順による依存の build と import (`mise run check-runtime`)、全履歴の secret スキャン、PR タイトルの検査も行います。
+
+nuxbt が依存する dbus-python と PyGObject は Linux でしか build できないので、手元の検査は dev の依存 (ruff) だけで行い、API は Linux で動かして確かめます。
+
+### 依存の更新
+
+[Renovate](https://docs.renovatebot.com/) が [dope-corp/.github の preset](https://github.com/dope-corp/.github/blob/main/renovate-preset.json) で、毎週月曜 9 時前 (Asia/Tokyo) に更新の PR を作ります。版の更新は公開から 7 日たってから PR になります。
+
+| 対象                                       | 7 日の猶予をかける設定                        |
+| ------------------------------------------ | --------------------------------------------- |
+| Renovate が作る版の更新の PR               | preset の `minimumReleaseAge`                 |
+| `uv.lock` の再解決 (`lockFileMaintenance`) | `pyproject.toml` の `[tool.uv] exclude-newer` |
+| 手元の `mise use` / `mise upgrade`         | `mise.toml` の `minimum_release_age`          |
+
+次は 7 日を待たずに PR になります。脆弱性の alert による更新 (自動では merge しない)、dope-corp/.github の preset と reusable workflow の更新 (minor / patch は自動で merge する)、action の同じ tag のまま commit SHA だけが変わる更新 (digest) です。Docker の image の digest は、Docker Hub がその tag を最後に push した時刻から 7 日を待ちます。prek が hook 用に作る隔離環境 (commitlint 等) の推移的な依存にも猶予はかかりません。
+
+minor / patch、`uv.lock` の再解決、CI の verify job が使う Debian の image の digest は、CI が通れば Renovate が自動で merge します。`.python-version` の Python の minor は、nuxbt 等の対応を確かめてから手で上げます。`mise.toml` の `[tools]` を手で変えたら、`mise lock` で `mise.lock` を追従させて同じ commit に含めます。
+
+共通ファイルは [dope-corp/template](https://github.com/dope-corp/template) から取り込んでいます。`mise run template-diff` で template の main との差分を表示します。
+
+### タスク
+
+`mise run <task>` で実行します。一覧は `mise.toml` の `[tasks]` から hook が生成します。
+
+<!-- dprint-ignore-start -->
+<!-- mise-tasks -->
+## `check-runtime`
+
+- **Usage:** `check-runtime`
+
+本番と同じ手順 (uv export と deploy/build-venv.sh) で依存を入れ、API のモジュールを import できるかを確かめる (CI の verify job と同じ)。
+
+Debian 13 で root として実行する (apt で build 用のパッケージを入れる)。
+
+## `deploy`
+
+- **Usage:** `deploy`
+
+DEPLOY_HOST (ssh の接続先) に API を入れて起動し直す。
+
+接続先は Debian 13 で、Bluetooth のアダプタを持ち、ssh のユーザーが sudo を使えること。
+
+## `docs`
+
+- **Usage:** `docs`
+
+README.md のタスク一覧を mise.toml から生成し直す
+
+## `format`
+
+- **Usage:** `format`
+
+Python のコードの import を並べ替え、整形する (ファイルを書き換える)
+
+## `lint`
+
+- **Usage:** `lint`
+
+Python のコードを、ファイルを書き換えずに検査する
+
+## `pre-commit`
+
+- **Usage:** `pre-commit`
+
+全ファイルに pre-commit の hook を実行する (CI の prek job のうち online の検査を除く部分)
+
+## `template-diff`
+
+- **Usage:** `template-diff`
+
+共通ファイルを dope-corp/template の main と比べて差分を表示する
+<!-- /mise-tasks -->
+<!-- dprint-ignore-end -->
