@@ -10,11 +10,8 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
 from switch2_controller_api.api import router
-from switch2_controller_api.controller import (
-    AdapterUnavailableError,
-    Controller,
-    NotConnectedError,
-)
+from switch2_controller_api.controller import Controller
+from switch2_controller_api.errors import AdapterUnavailableError, NotConnectedError
 from switch2_controller_api.settings import settings
 
 # uvicorn は自分の logger しか設定しないので、この API と nuxbt のログを出すために root に handler を置く。

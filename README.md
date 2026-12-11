@@ -102,12 +102,12 @@ curl -X POST http://<host>:8000/api/clear
 macro は、1 行に同時に入れる入力と、それを続ける秒数を書きます (例: `A B 0.1s`、`L_STICK@+100-050 0.5s`、待つだけなら `0.2s`)。
 
 - 入力の名前は `A` `B` `X` `Y` `L` `R` `ZL` `ZR` `PLUS` `MINUS` `HOME` `CAPTURE` `L_STICK_PRESS` `R_STICK_PRESS` `DPAD_UP` `DPAD_DOWN` `DPAD_LEFT` `DPAD_RIGHT` です。スティックは `L_STICK@` / `R_STICK@` の後に x と y (右・上が正) を符号付きの 3 桁で書きます。
-- `LOOP <回数>` は続く行を回数だけ繰り返し、`HOLD <入力>` は続く行の間その入力を押し続けます (前後に、その入力だけを押す 0.05 秒の行が入ります)。続く行は `LOOP`・`HOLD` の行より深く字下げ (空白かタブ) し、同じ段の行は同じ字下げにします。
+- `LOOP <回数>` は続く行を回数 (0〜99999) だけ繰り返し、`HOLD <入力>` は続く行の間その入力を押し続けます (前後に、その入力だけを押す 0.05 秒の行が入ります)。同じスティックを `HOLD` と続く行の両方で指定すると、続く行の値を使います。続く行は `LOOP`・`HOLD` の行より深く字下げ (空白かタブ) し、同じ段の行は同じ字下げにします。入れ子は 16 段までです。
 - `#` で始まる行はコメントとして無視します。改行は LF か CRLF に限り、コメント以外の行は、表示できる ASCII 文字とタブに限ります。
-- 秒数は小数 3 桁・1 行 60 秒まで、スティックの値は ±100 まで、`LOOP` と `HOLD` を展開した後は 1〜10,000 行です。
-- 最後の行で入力を押したままなら、続けて送った入力と 1 回の長押しにつながらないよう、0.05 秒離す行を足します。
+- 秒数は小数 3 桁・1 行 60 秒まで、スティックの値は ±100 までです。
+- 最後の行で入力を押したままなら、続けて送った入力と 1 回の長押しにつながらないよう、0.05 秒離す行を足します。`LOOP` と `HOLD` を展開した後の行数は、足した行を含めて 1〜10,000 行です。
 
-合わない macro には、ほかの検証の誤りと同じ形の `422` を返し、理由 (行に原因があれば行番号) を `detail` の `msg` に入れます。
+macro は 65,536 文字までです。合わない macro には、ほかの検証の誤りと同じ形の `422` を返し、理由 (行に原因があれば行番号) を `detail` の `msg` に入れます。
 
 ## 開発
 
@@ -134,7 +134,7 @@ nuxbt が依存する dbus-python と PyGObject は Linux でしか build でき
 
 次は 7 日を待たずに PR になります。脆弱性の alert による更新 (自動では merge しない)、dope-corp/.github の preset と reusable workflow の更新 (minor / patch は自動で merge する)、action の同じ tag のまま commit SHA だけが変わる更新 (digest) です。Docker の image の digest は、Docker Hub がその tag を最後に push した時刻から 7 日を待ちます。prek が hook 用に作る隔離環境 (commitlint 等) の推移的な依存にも猶予はかかりません。
 
-minor / patch、`uv.lock` の再解決、CI の verify job が使う Debian の image の digest は、CI が通れば Renovate が自動で merge します。nuxbt は `controller.py` が内部を差し替えるので版を固定し、更新の PR は自動で merge しません。差し替えが今も効くかを確かめ、`src/switch2_controller_api/controller.py` の `_PATCHED_NUXBT_VERSION` を同じ PR で新しい版に変えてから、手で merge します (変えないと import で止まり、CI の verify job が落ちます)。`.python-version` の Python の minor は、nuxbt 等の対応を確かめてから手で上げます。`mise.toml` の `[tools]` を手で変えたら、`mise lock` で `mise.lock` を追従させて同じ commit に含めます。
+minor / patch、`uv.lock` の再解決、CI の verify job が使う Debian の image の digest は、CI が通れば Renovate が自動で merge します。nuxbt は `nuxbt_patches.py` が内部を差し替えるので版を固定し、更新の PR は自動で merge しません。差し替えが今も効くかを確かめ、`src/switch2_controller_api/nuxbt_patches.py` の `_PATCHED_NUXBT_VERSION` を同じ PR で新しい版に変えてから、手で merge します (変えないと import で止まり、CI の verify job が落ちます)。`.python-version` の Python の minor は、nuxbt 等の対応を確かめてから手で上げます。`mise.toml` の `[tools]` を手で変えたら、`mise lock` で `mise.lock` を追従させて同じ commit に含めます。
 
 共通ファイルは [dope-corp/template](https://github.com/dope-corp/template) から取り込んでいます。`mise run template-diff` で template の main との差分を表示します。
 

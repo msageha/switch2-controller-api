@@ -6,7 +6,7 @@ readme = "README.md"
 requires-python = ">=3.13"
 dependencies = [
   "fastapi>=0.128",
-  # controller.py が nuxbt の内部を差し替えるので版を固定する。上げるときは、差し替えが今も効くかを確かめて controller.py の _PATCHED_NUXBT_VERSION も変える
+  # nuxbt_patches.py が nuxbt の内部を差し替えるので版を固定する。上げるときは、差し替えが今も効くかを確かめて nuxbt_patches.py の _PATCHED_NUXBT_VERSION も変える
   "nuxbt==3.3.8",
   "pydantic>=2.12",
   "pydantic-settings>=2.2",

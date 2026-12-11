@@ -25,9 +25,10 @@
       "automerge": true
     },
     {
-      "description": "controller.py が nuxbt の内部を差し替えるので、nuxbt の更新は差し替えが今も効くかを確かめてから手で merge する。ほかの依存の自動 merge を止めないよう、別の PR にする",
+      "description": "nuxbt_patches.py が nuxbt の内部を差し替えるので、nuxbt の更新は差し替えが今も効くかを確かめてから手で merge する。ほかの依存の自動 merge を止めないよう、別の PR にする (preset が minor / patch に付ける groupSlug も上書きする)",
       "matchPackageNames": ["nuxbt"],
       "groupName": "nuxbt",
+      "groupSlug": "nuxbt",
       "automerge": false
     }
   ]

@@ -87,7 +87,7 @@ class StickRequest(BaseModel):
 
 
 class MacroRequest(BaseModel):
-    # 書式の誤りを、ほかの検証の誤りと同じ形の 422 で返すよう、検証の中で展開する。検証の後の値は展開した macro
+    # 書式の誤りを、ほかの検証の誤りと同じ形の 422 で返すよう、検証の中で組み直す。検証の後の値は nuxbt に渡す macro
     macro: Annotated[str, AfterValidator(compile_macro)] = Field(
         min_length=1,
         max_length=65536,
@@ -95,11 +95,13 @@ class MacroRequest(BaseModel):
             "1 行に、同時に入れる入力と、それを続ける秒数を書く (例: `A B 0.1s`、`L_STICK@+100-050 0.5s`、待つだけなら `0.2s`)。"
             "入力は A B X Y L R ZL ZR PLUS MINUS HOME CAPTURE L_STICK_PRESS R_STICK_PRESS DPAD_UP DPAD_DOWN DPAD_LEFT DPAD_RIGHT と、"
             "`L_STICK@`・`R_STICK@` に x と y (右・上が正、±100 まで) を符号付きの 3 桁で付けたもの。"
-            "`LOOP <回数>` は続く行を回数だけ繰り返し、`HOLD <入力>` は続く行の間その入力を押し続ける (前後に、その入力だけの 0.05 秒の行が入る)。"
-            "続く行はそれより深く字下げ (空白かタブ) し、同じ段の行は同じ字下げにする。`#` で始まる行はコメントとして無視する。"
+            "`LOOP <回数>` は続く行を回数 (0〜99999) だけ繰り返し、`HOLD <入力>` は続く行の間その入力を押し続ける (前後に、その入力だけの 0.05 秒の行が入る)。"
+            "同じスティックを HOLD と続く行の両方で指定すると、続く行の値を使う。"
+            "続く行はそれより深く字下げ (空白かタブ) し、同じ段の行は同じ字下げにする。入れ子は 16 段まで。`#` で始まる行はコメントとして無視する。"
             "改行は LF か CRLF に限り、コメント以外の行は表示できる ASCII 文字とタブに限る。"
-            f"秒数は小数 3 桁・1 行 {MAX_STEP_SECONDS} 秒まで、LOOP と HOLD を展開した後は 1〜{MAX_STEPS} 行。"
-            "最後の行で入力を押したままなら、続けて送った入力とつながらないよう 0.05 秒離す行を足す"
+            f"秒数は小数 3 桁・1 行 {MAX_STEP_SECONDS} 秒まで。"
+            "最後の行で入力を押したままなら、続けて送った入力とつながらないよう 0.05 秒離す行を足す。"
+            f"LOOP と HOLD を展開した後の行数は、足した行を含めて 1〜{MAX_STEPS} 行"
         ),
     )
 

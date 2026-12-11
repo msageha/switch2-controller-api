@@ -20,6 +20,7 @@ class Settings(BaseSettings):
     retry_interval: float = Field(
         default=60.0,
         gt=0,
+        allow_inf_nan=False,
         description=(
             "Switch に接続できないときに controller を作り直す間隔 (秒)。"
             "link key のある Switch へはこちらから再接続し、無い Switch には待ち受けを作り直す (待ち受けている間は作り直さない)"

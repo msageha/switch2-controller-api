@@ -64,9 +64,11 @@ _STICK_TOKENS = {Stick.LEFT: "L_STICK", Stick.RIGHT: "R_STICK"}
 
 # 1 行の秒数の上限。長い押下や待ちは LOOP で組ませる
 MAX_STEP_SECONDS = 60
-# LOOP と HOLD を展開した後の行数の上限。nuxbt は macro を始める周期の中で展開と全行の解析をするので、
-# 行数に比例して report の送信が止まる。止まる時間が送信周期 (約 7.6 ms) の数回分に収まる行数にする
+# LOOP と HOLD を展開した後の行数の上限。nuxbt は macro を始める周期の中で展開と全行の解析をし、その間 report の
+# 送信が止まる。止まる時間は行数とともに増えるので、上限を置く
 MAX_STEPS = 10_000
+# 誤りの応答に写す語の長さの上限。正しい入力 (最長 16 文字) より十分長いものは切り、macro を長く写さない
+_MAX_ECHOED_TOKEN = 32
 # 再帰で解析・展開するので、入れ子の深さに上限を置く。実際の macro は 2〜3 段で足りる
 _MAX_NESTING = 16
 
@@ -118,37 +120,39 @@ class _Line(NamedTuple):
 def compile_macro(source: str) -> str:
     """macro を検査し、nuxbt が書いたとおりに読める macro に組み直す。展開した最後の行が入力を押していれば、離す行を足す。
 
-    :raises InvalidMacroError: 書式に合わない行がある、または展開後の行数が 0 か MAX_STEPS を超える
+    :raises InvalidMacroError: 書式に合わない行がある、展開後の行数が 0、または離す行を足した後の行数が MAX_STEPS を超える
     """
     lines = _logical_lines(source)
     nodes, _ = _parse_block(lines, 0, depth=0)
-    size = _count_steps(nodes)
-    if size > MAX_STEPS:
-        raise InvalidMacroError(f"macro expands to more than {MAX_STEPS} steps")
-    if size == 0:
+    if _count_steps(nodes) == 0:
         raise InvalidMacroError("macro expands to no steps")
     if _ends_with_input(nodes):
         nodes.append(_Step((), _RELEASE_SECONDS))
+    if _count_steps(nodes) > MAX_STEPS:
+        raise InvalidMacroError(f"macro expands to more than {MAX_STEPS} steps")
     return "\n".join(_render(nodes))
 
 
 def press_macro(buttons: Iterable[Button], *, duration: float) -> str:
     """``buttons`` を同時に ``duration`` 秒押して離す macro。"""
     inputs = _merge_inputs(_BUTTON_TOKENS[button] for button in buttons)
-    steps = [_Step(inputs, Decimal(str(duration))), _Step((), _RELEASE_SECONDS)]
-    return "\n".join(_render(steps))
+    return _input_then_release_macro(inputs, duration)
 
 
 def stick_macro(stick: Stick, *, x: int, y: int, duration: float) -> str:
     """``stick`` を (x, y) (-100〜100、右・上が正) に ``duration`` 秒倒して戻す macro。"""
     inputs = (f"{_STICK_TOKENS[stick]}@{x:+04d}{y:+04d}",)
-    steps = [_Step(inputs, Decimal(str(duration))), _Step((), _RELEASE_SECONDS)]
-    return "\n".join(_render(steps))
+    return _input_then_release_macro(inputs, duration)
 
 
 def release_macro() -> str:
     """入力を離したまま待つ macro。押していた入力と次の入力の間に、離した状態を挟む。"""
-    return "\n".join(_render([_Step((), _RELEASE_SECONDS)]))
+    return _format_seconds(_RELEASE_SECONDS)
+
+
+def _input_then_release_macro(inputs: tuple[str, ...], duration: float) -> str:
+    steps = [_Step(inputs, Decimal(str(duration))), _Step((), _RELEASE_SECONDS)]
+    return "\n".join(_render(steps))
 
 
 def _logical_lines(source: str) -> list[_Line]:
@@ -230,12 +234,12 @@ def _parse_step(line: _Line) -> _Step:
     if not seconds:
         raise InvalidMacroError(
             f"line {line.number}: expected '<inputs> <seconds>s' with up to 3 decimals "
-            f"(e.g. 'A 0.1s'), got {duration!r} at the end"
+            f"(e.g. 'A 0.1s'), got {_excerpt(duration)!r} at the end"
         )
     value = Decimal(seconds[1])
     if value > MAX_STEP_SECONDS:
         raise InvalidMacroError(
-            f"line {line.number}: {duration} is longer than {MAX_STEP_SECONDS}s; repeat it with LOOP"
+            f"line {line.number}: a step lasts at most {MAX_STEP_SECONDS}s; repeat longer steps with LOOP"
         )
     return _Step(_parse_inputs(line.number, names), value)
 
@@ -246,11 +250,17 @@ def _parse_inputs(number: int, names: list[str]) -> tuple[str, ...]:
             continue
         if name.startswith(("L_STICK@", "R_STICK@")):
             raise InvalidMacroError(
-                f"line {number}: stick input {name!r} needs x and y as a sign and 3 digits "
+                f"line {number}: stick input {_excerpt(name)!r} needs x and y as a sign and 3 digits "
                 "from -100 to +100 (e.g. 'L_STICK@+100-050')"
             )
-        raise InvalidMacroError(f"line {number}: unknown input {name!r}")
+        raise InvalidMacroError(f"line {number}: unknown input {_excerpt(name)!r}")
     return _merge_inputs(names)
+
+
+def _excerpt(token: str) -> str:
+    return (
+        token if len(token) <= _MAX_ECHOED_TOKEN else f"{token[:_MAX_ECHOED_TOKEN]}..."
+    )
 
 
 def _merge_inputs(*groups: Iterable[str]) -> tuple[str, ...]:
