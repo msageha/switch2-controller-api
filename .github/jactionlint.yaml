@@ -12,7 +12,7 @@ rules:
       - jdx/mise-action
       # dope-corp/.github の reusable workflow。リポジトリ名だけのパターンでは reusable workflow に一致しない
       - dope-corp/.github/.github/workflows/*
-  # 止まった job が runner の時間を使い続けないよう、今の最長の job (prek の 15 分) を上限にする
+  # 止まった job が runner の時間を使い続けないよう、今の最長の job (prek・verify の 15 分) を上限にする
   timeout-too-long:
     max: 15
 
@@ -24,6 +24,8 @@ config-secrets: []
 # 確かめられず unreachable-required-check になるので書かない
 required-checks:
   - name: prek
+    branches: [main]
+  - name: verify
     branches: [main]
 
 # 外部の runner サービスは使わないので、そのラベルも受け付けない

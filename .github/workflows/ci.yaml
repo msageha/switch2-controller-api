@@ -57,6 +57,39 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
 
+  # 検査の hook は dev の依存しか入れないので、自動で merge される依存の更新で本番の依存の build や import が
+  # 壊れても prek job では検出できない
+  verify:
+    name: verify
+    if: ${{ github.event.action != 'closed' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # dbus-python と PyGObject は wheel が無いので build する。deploy/install.sh の apt-get install のうち build に要るものと揃える
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update -q
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends \
+            gcc pkg-config libdbus-1-dev libglib2.0-dev libgirepository-2.0-dev libcairo2-dev gir1.2-glib-2.0
+
+      # check-runtime が使うのは uv だけなので、ほかのツールと、それを前提にする postinstall の hook (prek install) を省く
+      - name: Install mise
+        uses: jdx/mise-action@3277a0f272901982804abc53abd93520db809be4 # v5.4.0
+        with:
+          # renovate: depName=jdx/mise
+          version: 2026.12.2
+          install_args: uv
+        env:
+          MISE_NO_HOOKS: "1"
+
+      - name: Build and import the runtime dependencies
+        run: mise run --skip-tools check-runtime
+
   gitleaks:
     name: gitleaks
     if: ${{ github.event.action != 'closed' }}

@@ -8,7 +8,7 @@ dprint = "0.65.0"
 gitleaks = "8.30.1"
 typos = "1.52.2"
 zizmor = "1.33.1"
-# jactionlint は PATH の shellcheck で run: を検査するため、ローカルと CI で揃えて pin する
+# shellcheck hook と、PATH の shellcheck で run: を検査する jactionlint が使う。ローカルと CI で揃えて pin する
 shellcheck = "0.11.0"
 # template-diff task が使う
 gh = "2.106.0"
@@ -29,6 +29,14 @@ run = [
   "uv run --locked --only-dev ruff check --select I --fix .",
   "uv run --locked --only-dev ruff format .",
 ]
+
+[tasks.check-runtime]
+description = """
+本番の依存を build して入れ、API のモジュールを import できるかを確かめる (CI の verify job と同じ)。
+
+Linux で、deploy/install.sh が apt で入れる build 用のパッケージ (libdbus-1-dev 等) が要る。
+"""
+run = "uv run --locked --no-dev python -c 'import switch2_controller_api.main'"
 
 [tasks.pre-commit]
 description = "全ファイルに pre-commit の hook を実行する (CI の prek job のうち online の検査を除く部分)"

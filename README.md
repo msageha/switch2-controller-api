@@ -91,7 +91,7 @@ mise trust    # このディレクトリの mise.toml を信頼する (初回の
 mise install  # mise.lock で固定した版のツールを入れ、git hook (pre-commit / commit-msg) を登録する
 ```
 
-main を checkout したままの `git commit` は hook が止めるので、作業はブランチで行います。commit 時の hook は整形 (dprint・ruff)・lint (ruff・jactionlint・zizmor・typos)・staged の差分の secret スキャン (gitleaks)・commit message の検査 (commitlint、Conventional Commits) を行います。CI (`.github/workflows/`) は PR ごとに同じ hook を全ファイルに実行し、全履歴の secret スキャンと PR タイトルの検査も行います。
+main を checkout したままの `git commit` は hook が止めるので、作業はブランチで行います。commit 時の hook は整形 (dprint・ruff)・lint (ruff・shellcheck・jactionlint・zizmor・typos)・staged の差分の secret スキャン (gitleaks)・commit message の検査 (commitlint、Conventional Commits) を行います。CI (`.github/workflows/`) は PR ごとに同じ hook を全ファイルに実行し、本番の依存の build と import (`mise run check-runtime`)、全履歴の secret スキャン、PR タイトルの検査も行います。
 
 nuxbt が依存する dbus-python と PyGObject は Linux でしか build できないので、手元の検査は dev の依存 (ruff) だけで行い、API は Linux で動かして確かめます。
 
@@ -117,6 +117,14 @@ minor / patch と `uv.lock` の再解決は、CI が通れば Renovate が自動
 
 <!-- dprint-ignore-start -->
 <!-- mise-tasks -->
+## `check-runtime`
+
+- **Usage:** `check-runtime`
+
+本番の依存を build して入れ、API のモジュールを import できるかを確かめる (CI の verify job と同じ)。
+
+Linux で、deploy/install.sh が apt で入れる build 用のパッケージ (libdbus-1-dev 等) が要る。
+
 ## `deploy`
 
 - **Usage:** `deploy`
