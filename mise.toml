@@ -32,7 +32,7 @@ run = [
 
 [tasks.check-runtime]
 description = """
-本番と同じ手順 (uv export と deploy/build-venv.sh) で依存を入れ、API のモジュールを import できるかを確かめる (CI の verify job と同じ)。
+本番と同じ手順 (deploy/stage.sh と deploy/build-venv.sh) で依存を入れ、API のモジュールを import できるかを確かめる (CI の verify job と同じ)。
 
 Debian 13 で root として実行する (apt で build 用のパッケージを入れる)。
 """
@@ -41,8 +41,8 @@ run = '''
 set -euo pipefail
 work="$(mktemp -d)"
 trap 'rm -rf "${work}"' EXIT
-uv export --locked --no-dev --no-emit-project --format requirements-txt --output-file "${work}/requirements.txt" >/dev/null
-bash deploy/build-venv.sh "${work}/requirements.txt" . "${work}/.venv"
+bash deploy/stage.sh "${work}/stage"
+bash "${work}/stage/deploy/build-venv.sh" "${work}/stage" "${work}/.venv"
 "${work}/.venv/bin/python" -c 'import switch2_controller_api.main'
 # import しないモジュールの依存の欠けも、package の metadata から検出する
 "${work}/.venv/bin/pip" check
@@ -70,8 +70,7 @@ set -euo pipefail
 : "${DEPLOY_HOST:?set DEPLOY_HOST to the ssh destination}"
 staging="$(mktemp -d)"
 trap 'rm -rf "$staging"' EXIT
-uv export --locked --no-dev --no-emit-project --format requirements-txt --output-file "$staging/requirements.txt" >/dev/null
-cp -R src deploy pyproject.toml README.md "$staging/"
+bash deploy/stage.sh "$staging"
 remote_dir=/tmp/switch2-controller-api
 ssh "$DEPLOY_HOST" "rm -rf $remote_dir"
 scp -rq "$staging" "$DEPLOY_HOST:$remote_dir"

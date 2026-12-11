@@ -121,7 +121,7 @@ minor / patch、`uv.lock` の再解決、CI の verify job が使う Debian の 
 
 - **Usage:** `check-runtime`
 
-本番と同じ手順 (uv export と deploy/build-venv.sh) で依存を入れ、API のモジュールを import できるかを確かめる (CI の verify job と同じ)。
+本番と同じ手順 (deploy/stage.sh と deploy/build-venv.sh) で依存を入れ、API のモジュールを import できるかを確かめる (CI の verify job と同じ)。
 
 Debian 13 で root として実行する (apt で build 用のパッケージを入れる)。
 
