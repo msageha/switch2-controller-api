@@ -1,7 +1,9 @@
 """環境変数から読む設定。import 時に検証し、不正なら起動前に失敗する。"""
 
-from pydantic import Field
-from pydantic_settings import BaseSettings
+from typing import Annotated
+
+from pydantic import Field, StringConstraints, field_validator
+from pydantic_settings import BaseSettings, NoDecode
 
 BLUETOOTH_ADDRESS_PATTERN = r"^[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5}$"
 
@@ -26,6 +28,29 @@ class Settings(BaseSettings):
             "link key のある Switch へはこちらから再接続し、無い Switch には待ち受けを作り直す (待ち受けている間は作り直さない)"
         ),
     )
+    # port や scheme を付けた名前は Host のホスト名と一致せず、その名前で接続した要求がすべて 400 になるので、起動時に弾く
+    allowed_hosts: Annotated[
+        frozenset[
+            Annotated[str, StringConstraints(pattern=r"^[a-z0-9-]+(\.[a-z0-9-]+)*$")]
+        ],
+        NoDecode,
+    ] = Field(
+        default=frozenset(),
+        description=(
+            "IP アドレスと localhost のほかに受け付ける、API の URL のホスト名 (例: switch2.local)。カンマで区切り、port は付けない。"
+            "DNS rebinding を防ぐため、ここに無い名前の Host を付けた要求は断る"
+        ),
+    )
+
+    @field_validator("allowed_hosts", mode="before")
+    @classmethod
+    def _split_host_names(cls, value: object) -> object:
+        # 環境変数ではカンマ区切りで書く。ホスト名は大文字と小文字を区別しないので、小文字にそろえる
+        if isinstance(value, str):
+            return frozenset(
+                name.strip().lower() for name in value.split(",") if name.strip()
+            )
+        return value
 
 
 settings = Settings()

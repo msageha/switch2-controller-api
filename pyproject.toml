@@ -5,11 +5,13 @@ description = "Local REST API that drives a Nintendo Switch 2 as an emulated Pro
 readme = "README.md"
 requires-python = ">=3.13"
 dependencies = [
-  "fastapi>=0.128",
+  # 0.164 から body の大きさの上限 (max_body_size) を使える
+  "fastapi>=0.164",
   # nuxbt_patches.py が nuxbt の内部を差し替えるので版を固定する。上げるときは、差し替えが今も効くかを確かめて nuxbt_patches.py の _PATCHED_NUXBT_VERSION も変える
   "nuxbt==3.3.8",
   "pydantic>=2.12",
-  "pydantic-settings>=2.2",
+  # 2.7 から、環境変数をカンマ区切りで読む NoDecode を使える
+  "pydantic-settings>=2.7",
   # nuxbt が uvicorn<0.39 を要求する。
   "uvicorn>=0.38",
 ]

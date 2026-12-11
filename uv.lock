@@ -1076,10 +1076,10 @@ pip = [
 
 [package.metadata]
 requires-dist = [
-    { name = "fastapi", specifier = ">=0.128" },
+    { name = "fastapi", specifier = ">=0.164" },
     { name = "nuxbt", specifier = "==3.3.8" },
     { name = "pydantic", specifier = ">=2.12" },
-    { name = "pydantic-settings", specifier = ">=2.2" },
+    { name = "pydantic-settings", specifier = ">=2.7" },
     { name = "uvicorn", specifier = ">=0.38" },
 ]
 
