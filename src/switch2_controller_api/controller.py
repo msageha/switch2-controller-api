@@ -256,7 +256,7 @@ class Controller:
             if state is not ConnectionState.CONNECTED:
                 raise NotConnectedError(f"controller is {state}")
             now = time.monotonic()
-            pending = self._pending_cycles(details, now)
+            pending = self._settle_pending_inputs(details, now)
             if pending > MAX_PENDING_INPUT_SECONDS * CYCLES_PER_SECOND:
                 pending_seconds = pending / CYCLES_PER_SECOND
                 raise InputBacklogError(
@@ -269,8 +269,8 @@ class Controller:
             self._pending_inputs.append(_PendingInput(macro_id, macro.cycles, now))
             return macro_id
 
-    def _pending_cycles(self, details: dict[str, Any], now: float) -> int:
-        """実行を待つ入力 (実行中の入力の残りを含む) の、nuxbt の周期の数の見込み。完了を確かめた入力は見込みから外す。
+    def _settle_pending_inputs(self, details: dict[str, Any], now: float) -> int:
+        """完了した入力と前の接続に送った入力を外し、実行を待つ入力 (実行中の入力の残りを含む) の周期の数の見込みを返す。
 
         見込みは、controller の process が報告した完了で確かめる。経過した時間だけで減らすと、controller の process が
         遅れた分 (CPU の不足、長い macro の展開) が見込みに入らず、実際に溜まる入力が上限を超えていく。
@@ -279,20 +279,18 @@ class Controller:
         if connection != self._pending_connection:
             self._pending_inputs.clear()
             self._pending_connection = connection
-        finished_at: float | None = None
+        finished_at = 0.0
         if (finished := finished_input(details)) is not None:
             finished_id, finished_at = finished
-            for position, pending_input in enumerate(self._pending_inputs):
-                if pending_input.macro_id == finished_id:
-                    for _ in range(position + 1):
-                        self._pending_inputs.popleft()
-                    break
+            if any(entry.macro_id == finished_id for entry in self._pending_inputs):
+                while self._pending_inputs.popleft().macro_id != finished_id:
+                    pass
         if not self._pending_inputs:
             return 0
         # 先頭の入力は、送った時刻と、その前の入力が完了した時刻の遅い方に始まる。経過した分を見込みから引くが、
         # 完了の報告が無い間は、先頭の入力の見込みより多くは引かない
         head = self._pending_inputs[0]
-        started_at = max(head.sent_at, finished_at or head.sent_at)
+        started_at = max(head.sent_at, finished_at)
         elapsed = min(
             max(math.floor((now - started_at) * CYCLES_PER_SECOND), 0), head.cycles
         )

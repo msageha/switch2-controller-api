@@ -78,7 +78,7 @@ _HOLD_EDGE_SECONDS = Decimal("0.05")
 # nuxbt は macro の最後の行を終えた次の周期で次の macro を始めるので、入力で終わる macro の後に離した状態を挟み、
 # 続けて積んだ同じ入力が 1 回の長押しにつながらないようにする
 _RELEASE_SECONDS = Decimal("0.05")
-# nuxbt が入力を進める周期の数 (1 秒あたり)
+# nuxbt の controller の process が 1 秒に入力を進める周期の数 (nuxbt の CONTROLLER_LOOP_HZ)
 CYCLES_PER_SECOND = 132
 
 _BUTTON_NAMES = frozenset(_BUTTON_TOKENS.values())
