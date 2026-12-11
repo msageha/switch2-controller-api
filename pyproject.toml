@@ -17,6 +17,24 @@ dependencies = [
 dev = [
   "ruff>=0.17",
 ]
+# 以下の 2 つは本番の venv を作る deploy/build-venv.sh が使い、uv.lock で版と hash を固定する。
+# venv の pip を上げる。build 依存を hash 付きで固定する --build-constraint に 26.2 以降が要る
+pip = [
+  "pip>=26.2",
+]
+# pip が wheel の無い依存 (dbus-python・PyGObject・pycairo・evdev) と API 本体を build するときの build 依存。
+# 足りないものがあると、build 依存の hash を検査する pip が build を止める
+build = [
+  "meson",
+  "meson-python",
+  "ninja",
+  "patchelf",
+  "pycairo",
+  "setuptools",
+  # [build-system] の requires と揃える
+  "uv-build>=0.13.0,<0.14.0",
+  "wheel",
+]
 
 [build-system]
 requires = ["uv_build>=0.13.0,<0.14.0"]
