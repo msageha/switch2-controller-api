@@ -72,9 +72,12 @@ jobs:
         with:
           persist-credentials: false
 
-      # image には apt の package の一覧が入っていないので、deploy/build-venv.sh の apt-get install の前に取得する
-      - name: Update the apt package index
-        run: apt-get update -q
+      # image には apt の package の一覧が無いので、deploy/build-venv.sh の apt-get install の前に取得する。
+      # mise-action は mise 本体を curl で取得する
+      - name: Prepare apt and curl
+        run: |
+          apt-get update -q
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends curl ca-certificates
 
       # check-runtime が使うのは uv だけなので、ほかのツールと、それを前提にする postinstall の hook (prek install) を省く
       - name: Install mise
