@@ -91,7 +91,7 @@ mise trust    # このディレクトリの mise.toml を信頼する (初回の
 mise install  # mise.lock で固定した版のツールを入れ、git hook (pre-commit / commit-msg) を登録する
 ```
 
-main を checkout したままの `git commit` は hook が止めるので、作業はブランチで行います。commit 時の hook は整形 (dprint・ruff)・lint (ruff・shellcheck・jactionlint・zizmor・typos)・staged の差分の secret スキャン (gitleaks)・commit message の検査 (commitlint、Conventional Commits) を行います。CI (`.github/workflows/`) は PR ごとに同じ hook を全ファイルに実行し、本番の依存の build と import (`mise run check-runtime`)、全履歴の secret スキャン、PR タイトルの検査も行います。
+main を checkout したままの `git commit` は hook が止めるので、作業はブランチで行います。commit 時の hook は整形 (dprint・ruff)・lint (ruff・shellcheck・jactionlint・zizmor・typos)・staged の差分の secret スキャン (gitleaks)・commit message の検査 (commitlint、Conventional Commits) を行います。CI (`.github/workflows/`) は PR ごとに同じ hook を全ファイルに実行し、Debian 13 の container で本番と同じ手順による依存の build と import (`mise run check-runtime`)、全履歴の secret スキャン、PR タイトルの検査も行います。
 
 nuxbt が依存する dbus-python と PyGObject は Linux でしか build できないので、手元の検査は dev の依存 (ruff) だけで行い、API は Linux で動かして確かめます。
 
@@ -107,7 +107,7 @@ nuxbt が依存する dbus-python と PyGObject は Linux でしか build でき
 
 次は 7 日を待たずに PR になります。脆弱性の alert による更新 (自動では merge しない)、dope-corp/.github の preset と reusable workflow の更新、同じ tag のまま commit SHA だけが変わる更新 (digest) です。prek が hook 用に作る隔離環境 (commitlint 等) の推移的な依存にも猶予はかかりません。
 
-minor / patch と `uv.lock` の再解決は、CI が通れば Renovate が自動で merge します。`.python-version` の Python の minor は、nuxbt 等の対応を確かめてから手で上げます。`mise.toml` の `[tools]` を手で変えたら、`mise lock` で `mise.lock` を追従させて同じ commit に含めます。
+minor / patch、`uv.lock` の再解決、CI の verify job が使う Debian の image の digest は、CI が通れば Renovate が自動で merge します。`.python-version` の Python の minor は、nuxbt 等の対応を確かめてから手で上げます。`mise.toml` の `[tools]` を手で変えたら、`mise lock` で `mise.lock` を追従させて同じ commit に含めます。
 
 共通ファイルは [dope-corp/template](https://github.com/dope-corp/template) から取り込んでいます。`mise run template-diff` で template の main との差分を表示します。
 
@@ -121,9 +121,9 @@ minor / patch と `uv.lock` の再解決は、CI が通れば Renovate が自動
 
 - **Usage:** `check-runtime`
 
-本番の依存を build して入れ、API のモジュールを import できるかを確かめる (CI の verify job と同じ)。
+本番と同じ手順 (uv export と deploy/build-venv.sh) で依存を入れ、API のモジュールを import できるかを確かめる (CI の verify job と同じ)。
 
-Linux で、deploy/install.sh が apt で入れる build 用のパッケージ (libdbus-1-dev 等) が要る。
+Debian 13 で root として実行する (apt で build 用のパッケージを入れる)。
 
 ## `deploy`
 

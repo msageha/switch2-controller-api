@@ -58,11 +58,13 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
 
   # 検査の hook は dev の依存しか入れないので、自動で merge される依存の更新で本番の依存の build や import が
-  # 壊れても prek job では検出できない
+  # 壊れても prek job では検出できない。本番の Debian 13 の system Python と apt のライブラリで build するよう、container で動かす
   verify:
     name: verify
     if: ${{ github.event.action != 'closed' }}
     runs-on: ubuntu-latest
+    container:
+      image: debian:13-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
     timeout-minutes: 15
     steps:
       - name: Checkout
@@ -70,12 +72,9 @@ jobs:
         with:
           persist-credentials: false
 
-      # dbus-python と PyGObject は wheel が無いので build する。deploy/install.sh の apt-get install のうち build に要るものと揃える
-      - name: Install build dependencies
-        run: |
-          sudo apt-get update -q
-          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends \
-            gcc pkg-config libdbus-1-dev libglib2.0-dev libgirepository-2.0-dev libcairo2-dev gir1.2-glib-2.0
+      # image には apt の package の一覧が入っていないので、deploy/build-venv.sh の apt-get install の前に取得する
+      - name: Update the apt package index
+        run: apt-get update -q
 
       # check-runtime が使うのは uv だけなので、ほかのツールと、それを前提にする postinstall の hook (prek install) を省く
       - name: Install mise

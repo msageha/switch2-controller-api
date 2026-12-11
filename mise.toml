@@ -32,11 +32,21 @@ run = [
 
 [tasks.check-runtime]
 description = """
-本番の依存を build して入れ、API のモジュールを import できるかを確かめる (CI の verify job と同じ)。
+本番と同じ手順 (uv export と deploy/build-venv.sh) で依存を入れ、API のモジュールを import できるかを確かめる (CI の verify job と同じ)。
 
-Linux で、deploy/install.sh が apt で入れる build 用のパッケージ (libdbus-1-dev 等) が要る。
+Debian 13 で root として実行する (apt で build 用のパッケージを入れる)。
 """
-run = "uv run --locked --no-dev python -c 'import switch2_controller_api.main'"
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+work="$(mktemp -d)"
+trap 'rm -rf "${work}"' EXIT
+uv export --locked --no-dev --no-emit-project --format requirements-txt --output-file "${work}/requirements.txt" >/dev/null
+bash deploy/build-venv.sh "${work}/requirements.txt" . "${work}/.venv"
+"${work}/.venv/bin/python" -c 'import switch2_controller_api.main'
+# import しないモジュールの依存の欠けも、package の metadata から検出する
+"${work}/.venv/bin/pip" check
+'''
 
 [tasks.pre-commit]
 description = "全ファイルに pre-commit の hook を実行する (CI の prek job のうち online の検査を除く部分)"

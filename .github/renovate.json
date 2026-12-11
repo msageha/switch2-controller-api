@@ -15,8 +15,14 @@
       "matchManagers": ["pep621"],
       "matchUpdateTypes": ["lockFileMaintenance"],
       "minimumReleaseAge": null,
-      "automerge": true,
-      "automergeType": "pr"
+      "automerge": true
+    },
+    {
+      "description": "verify job の Debian の image は CI でだけ使い、更新後の image で verify job が走る。digest の更新は minor / patch と同じ PR にまとまり、自動 merge しないと PR 全体が自動 merge されなくなるので、自動 merge する",
+      "matchManagers": ["github-actions"],
+      "matchDatasources": ["docker"],
+      "matchUpdateTypes": ["digest"],
+      "automerge": true
     }
   ]
 }
