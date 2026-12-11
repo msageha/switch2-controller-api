@@ -62,6 +62,12 @@ class StatusResponse(BaseModel):
     player: int | None = Field(
         description="Switch が割り当てた player 番号 (1〜4)。接続していないか、割り当ての前は null"
     )
+    pending_input_seconds: float = Field(
+        description=(
+            "実行中と実行を待つ入力が終わるまでの見込みの秒数。接続していなければ 0。"
+            f"{MAX_PENDING_INPUT_SECONDS:.0f} を超えている間、入力は 429 で断られる"
+        )
+    )
     bluetooth: BluetoothStatusResponse | None = Field(
         description="BlueZ から読んだ状態。bluetoothd に問い合わせられないときは null"
     )

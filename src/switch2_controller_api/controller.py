@@ -76,6 +76,7 @@ class Status:
     switch_address: str | None
     error: str | None
     player: int | None
+    pending_input_seconds: float
     bluetooth: BluetoothStatus | None
 
 
@@ -231,6 +232,13 @@ class Controller:
                 if state is ConnectionState.CONNECTED
                 else None
             )
+            # 切断と controller の作り直しで、controller の process は積んだ入力を捨てる
+            pending_input_seconds = (
+                self._settle_pending_inputs(details, time.monotonic())
+                / CYCLES_PER_SECOND
+                if state is ConnectionState.CONNECTED
+                else 0.0
+            )
             adapter_path = details["adapter_path"] if details is not None else None
             switch_address = self._switch_address
             error = self._error
@@ -241,6 +249,7 @@ class Controller:
             switch_address=switch_address,
             error=error,
             player=player,
+            pending_input_seconds=pending_input_seconds,
             bluetooth=bluetooth_status(adapter_path, switch_address),
         )
 

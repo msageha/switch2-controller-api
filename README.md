@@ -57,12 +57,12 @@ nuxbt の常駐プロセス (controller を管理する process と、ペアリ�
 
 ### 接続
 
-| 操作                                                                                                                      | Endpoint               |
-| ------------------------------------------------------------------------------------------------------------------------- | ---------------------- |
-| 接続状態 (`state`・再接続の対象の `switch_address`・直近の `error`・player 番号の `player`・BlueZ から読んだ `bluetooth`) | `GET /api/status`      |
-| ペアリングを待つ                                                                                                          | `POST /api/pair`       |
-| 再接続の対象の Switch へ接続し直す。link key の無い Switch には待ち受けを作り直す (body と `switch_address` は省略可)     | `POST /api/reconnect`  |
-| 切断し、自動の再接続も止める                                                                                              | `POST /api/disconnect` |
+| 操作                                                                                                                                                                      | Endpoint               |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------- |
+| 接続状態 (`state`・再接続の対象の `switch_address`・直近の `error`・player 番号の `player`・実行を待つ入力の秒数の `pending_input_seconds`・BlueZ から読んだ `bluetooth`) | `GET /api/status`      |
+| ペアリングを待つ                                                                                                                                                          | `POST /api/pair`       |
+| 再接続の対象の Switch へ接続し直す。link key の無い Switch には待ち受けを作り直す (body と `switch_address` は省略可)                                                     | `POST /api/reconnect`  |
+| 切断し、自動の再接続も止める                                                                                                                                              | `POST /api/disconnect` |
 
 接続が切れると、nuxbt が同じ Switch へ 2 回まで再接続を試し (`state` は `reconnecting`)、失敗すると待ち受け (`connecting`) に移ります。その後の動きは、再接続の対象の link key を BlueZ が保存しているか (`/api/status` の `bluetooth.switch_bonded`) で変わります。
 
@@ -83,7 +83,7 @@ Switch 2 がスリープ中は再接続できません。Switch 2 のスリー�
 
 `/api/clear` を除く入力は、Switch に接続しているときだけ受け付け、未接続なら `409` を返します。`202` は入力の列に積んだことを示し、Switch に届いたかは示しません。接続が切れると、再接続の後に古い入力を流さないよう、積んであった入力を捨てます。
 
-実行を待つ入力が 60 秒分を超えている間は、新しい入力を `429` で断り、受け付けられるようになるまでの見込みの秒数を `Retry-After` で返します。待つ秒数は、実行中と待っている入力の各行の秒数から見積もり、0 秒の行も 1 行ごとに約 7.6 ms (nuxbt が入力を進める周期) かかるものとして数えます。1 つの macro は 60 秒より長くても受け付けます。すぐに次の入力を送るときは、`/api/clear` で待っている入力を捨てます。
+実行を待つ入力が 60 秒分を超えている間は、新しい入力を `429` で断り、受け付けられるようになるまでの見込みの秒数を `Retry-After` で返します。待つ秒数は、実行中と待っている入力の各行の秒数から見積もり、0 秒の行も 1 行ごとに約 7.6 ms (nuxbt が入力を進める周期) かかるものとして数えます。今の見込みは `/api/status` の `pending_input_seconds` で分かります。1 つの macro は 60 秒より長くても受け付けます。すぐに次の入力を送るときは、`/api/clear` で待っている入力を捨てます。
 
 ```bash
 curl -X POST http://<host>:8000/api/press -H 'Content-Type: application/json' -d '{"buttons": ["a"]}'
