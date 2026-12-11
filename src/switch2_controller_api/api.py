@@ -1,16 +1,17 @@
-from typing import Annotated
+from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, Request
-from pydantic import BaseModel, Field
+from fastapi import APIRouter, Depends, Request, Response
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 
-from switch2_controller_api.controller import (
+from switch2_controller_api.controller import ConnectionState, Controller
+from switch2_controller_api.macro import (
+    MAX_STEP_SECONDS,
+    MAX_STEPS,
     Button,
-    ConnectionState,
-    Controller,
     Stick,
+    compile_macro,
     press_macro,
     stick_macro,
-    validate_macro,
 )
 from switch2_controller_api.settings import BLUETOOTH_ADDRESS_PATTERN
 
@@ -24,10 +25,41 @@ type ControllerDep = Annotated[Controller, Depends(_controller)]
 router = APIRouter(prefix="/api")
 
 
+class BluetoothStatusResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    adapter_address: str | None = Field(
+        description="使っているアダプタの address。controller が無いとき (作る前と /api/disconnect の後) は null"
+    )
+    switch_paired: bool | None = Field(
+        description="BlueZ が再接続の対象とペアリングしているか。対象が無いときは null"
+    )
+    switch_bonded: bool | None = Field(
+        description=(
+            "再接続の対象の link key を BlueZ が保存しているか。true なら、切断の後に nuxbt の再接続 (2 回) が失敗しても、"
+            "RETRY_INTERVAL ごとにこちらから再接続を試す。false なら Switch からの接続を待ち受ける。"
+            "Switch 2 はペアリングで No Bonding を指定し、BlueZ が link key を保存しないので false になる。対象が無いときは null"
+        )
+    )
+    switch_connected: bool | None = Field(
+        description="再接続の対象と Bluetooth でつながっているか。対象が無いときは null"
+    )
+
+
 class StatusResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
     state: ConnectionState
     switch_address: str | None = Field(description="再接続の対象の Switch")
-    error: str | None = Field(description="直近の接続の失敗の理由")
+    error: str | None = Field(
+        description="直近の接続の失敗の理由。Switch に接続すると null に戻る"
+    )
+    player: int | None = Field(
+        description="Switch が割り当てた player 番号 (1〜4)。接続していないか、割り当ての前は null"
+    )
+    bluetooth: BluetoothStatusResponse | None = Field(
+        description="BlueZ から読んだ状態。bluetoothd に問い合わせられないときは null"
+    )
 
 
 class ReconnectRequest(BaseModel):
@@ -40,23 +72,34 @@ class ReconnectRequest(BaseModel):
 
 class PressRequest(BaseModel):
     buttons: list[Button] = Field(min_length=1, description="同時に押すボタン")
-    duration: float = Field(default=0.1, gt=0, le=60, description="押し続ける秒数")
+    duration: float = Field(
+        default=0.1, gt=0, le=MAX_STEP_SECONDS, description="押し続ける秒数"
+    )
 
 
 class StickRequest(BaseModel):
-    stick: Stick
+    stick: Stick = Field(description="倒すスティック")
     x: int = Field(ge=-100, le=100, description="右が正")
     y: int = Field(ge=-100, le=100, description="上が正")
-    duration: float = Field(default=0.3, gt=0, le=60, description="倒し続ける秒数")
+    duration: float = Field(
+        default=0.3, gt=0, le=MAX_STEP_SECONDS, description="倒し続ける秒数"
+    )
 
 
 class MacroRequest(BaseModel):
-    macro: str = Field(
+    # 書式の誤りを、ほかの検証の誤りと同じ形の 422 で返すよう、検証の中で展開する。検証の後の値は展開した macro
+    macro: Annotated[str, AfterValidator(compile_macro)] = Field(
         min_length=1,
         max_length=65536,
         description=(
-            "nuxbt の macro。1 行に同時に入れる入力と秒数を書く (例: `A B 0.1s`、`L_STICK@+100+000 0.5s`、`0.2s`)。"
-            "`LOOP <回数>` と `HOLD <入力>` は続く行を字下げしてまとめる"
+            "1 行に、同時に入れる入力と、それを続ける秒数を書く (例: `A B 0.1s`、`L_STICK@+100-050 0.5s`、待つだけなら `0.2s`)。"
+            "入力は A B X Y L R ZL ZR PLUS MINUS HOME CAPTURE L_STICK_PRESS R_STICK_PRESS DPAD_UP DPAD_DOWN DPAD_LEFT DPAD_RIGHT と、"
+            "`L_STICK@`・`R_STICK@` に x と y (右・上が正、±100 まで) を符号付きの 3 桁で付けたもの。"
+            "`LOOP <回数>` は続く行を回数だけ繰り返し、`HOLD <入力>` は続く行の間その入力を押し続ける (前後に、その入力だけの 0.05 秒の行が入る)。"
+            "続く行はそれより深く字下げ (空白かタブ) し、同じ段の行は同じ字下げにする。`#` で始まる行はコメントとして無視する。"
+            "改行は LF か CRLF に限り、コメント以外の行は表示できる ASCII 文字とタブに限る。"
+            f"秒数は小数 3 桁・1 行 {MAX_STEP_SECONDS} 秒まで、LOOP と HOLD を展開した後は 1〜{MAX_STEPS} 行。"
+            "最後の行で入力を押したままなら、続けて送った入力とつながらないよう 0.05 秒離す行を足す"
         ),
     )
 
@@ -67,6 +110,21 @@ class QueuedResponse(BaseModel):
     )
 
 
+class ErrorResponse(BaseModel):
+    detail: str = Field(description="失敗の理由")
+
+
+_NOT_CONNECTED: dict[int | str, dict[str, Any]] = {
+    409: {"model": ErrorResponse, "description": "Switch に接続していない"}
+}
+_ADAPTER_UNAVAILABLE: dict[int | str, dict[str, Any]] = {
+    503: {
+        "model": ErrorResponse,
+        "description": "Bluetooth のアダプタか bluetoothd を使えない",
+    }
+}
+
+
 @router.get("/health", tags=["system"])
 def health() -> dict[str, str]:
     """Bluetooth には触れず、サーバーの生存だけを返す。"""
@@ -75,21 +133,39 @@ def health() -> dict[str, str]:
 
 @router.get("/status", tags=["connection"])
 def status(controller: ControllerDep) -> StatusResponse:
-    s = controller.status()
-    return StatusResponse(state=s.state, switch_address=s.switch_address, error=s.error)
+    return StatusResponse.model_validate(controller.status())
 
 
-@router.post("/pair", status_code=202, tags=["connection"])
+@router.post(
+    "/pair", status_code=202, tags=["connection"], responses=_ADAPTER_UNAVAILABLE
+)
 def pair(controller: ControllerDep) -> StatusResponse:
     """ペアリングを待つ。Switch 2 で「コントローラー」→「持ちかた/順番を変える」を開くと接続される。"""
     controller.pair()
     return status(controller)
 
 
-@router.post("/reconnect", status_code=202, tags=["connection"])
-def reconnect(controller: ControllerDep, body: ReconnectRequest) -> StatusResponse:
-    """登録済みの Switch へ接続し直す。Switch がスリープ中や「持ちかた/順番を変える」の画面では接続できない。"""
-    controller.reconnect(body.switch_address)
+@router.post(
+    "/reconnect",
+    status_code=202,
+    tags=["connection"],
+    responses={
+        409: {
+            "model": ErrorResponse,
+            "description": "switch_address を省いたが、再接続の対象が無い",
+        },
+        **_ADAPTER_UNAVAILABLE,
+    },
+)
+def reconnect(
+    controller: ControllerDep, body: ReconnectRequest | None = None
+) -> StatusResponse:
+    """再接続の対象の Switch へ接続し直す。body は省略できる。
+
+    link key を BlueZ が保存している Switch へは、こちらから接続し直す。Switch がスリープ中や「持ちかた/順番を変える」の画面では接続できない。
+    保存していない Switch (Switch 2) には、こちらから接続せず、本体からの再接続を待ち受け直す。
+    """
+    controller.reconnect(body.switch_address if body is not None else None)
     return status(controller)
 
 
@@ -100,7 +176,7 @@ def disconnect(controller: ControllerDep) -> StatusResponse:
     return status(controller)
 
 
-@router.post("/press", status_code=202, tags=["input"])
+@router.post("/press", status_code=202, tags=["input"], responses=_NOT_CONNECTED)
 def press(controller: ControllerDep, body: PressRequest) -> QueuedResponse:
     return QueuedResponse(
         macro_id=controller.send_macro(
@@ -109,13 +185,22 @@ def press(controller: ControllerDep, body: PressRequest) -> QueuedResponse:
     )
 
 
-@router.post("/stick", status_code=202, tags=["input"])
+@router.post("/stick", status_code=202, tags=["input"], responses=_NOT_CONNECTED)
 def stick(controller: ControllerDep, body: StickRequest) -> QueuedResponse:
     macro = stick_macro(body.stick, x=body.x, y=body.y, duration=body.duration)
     return QueuedResponse(macro_id=controller.send_macro(macro))
 
 
-@router.post("/macro", status_code=202, tags=["input"])
+@router.post("/macro", status_code=202, tags=["input"], responses=_NOT_CONNECTED)
 def macro(controller: ControllerDep, body: MacroRequest) -> QueuedResponse:
-    validate_macro(body.macro)
     return QueuedResponse(macro_id=controller.send_macro(body.macro))
+
+
+@router.post("/clear", status_code=202, response_class=Response, tags=["input"])
+def clear(controller: ControllerDep) -> Response:
+    """実行中と待ち行列の入力を捨て、押している入力を離す。接続は保つ。
+
+    Switch に接続していなければ何もしない (積んだ入力は切断のときに捨てている)。
+    """
+    controller.clear_input()
+    return Response(status_code=202)

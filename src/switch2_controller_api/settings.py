@@ -11,14 +11,19 @@ class Settings(BaseSettings):
         default=None,
         pattern=BLUETOOTH_ADDRESS_PATTERN,
         description=(
-            "起動時と切断時に再接続する Switch 2 の Bluetooth アドレス。"
+            "起動時と切断の後に再接続する Switch の Bluetooth アドレス。"
+            "切断の直後は nuxbt が 2 回再接続を試し、その後は、link key を BlueZ が保存している (Bonded) ならこちらから再接続を試し、"
+            "保存していない (Switch 2) なら本体からの接続を待ち受ける。"
             "省略すると、ペアリングしてから再接続の対象が決まる (再起動すると忘れる)"
         ),
     )
     retry_interval: float = Field(
         default=60.0,
         gt=0,
-        description="Switch に接続できないときに再接続を試す間隔 (秒)",
+        description=(
+            "Switch に接続できないときに controller を作り直す間隔 (秒)。"
+            "link key のある Switch へはこちらから再接続し、無い Switch には待ち受けを作り直す (待ち受けている間は作り直さない)"
+        ),
     )
 
 

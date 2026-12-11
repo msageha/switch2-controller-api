@@ -1,17 +1,18 @@
-"""FastAPI アプリ。Controller の起動と停止と、controller の例外から HTTP status への変換を行う。"""
+"""FastAPI アプリ。Controller の起動と停止と、例外から HTTP の応答への変換を行う。"""
 
 import logging
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
 from switch2_controller_api.api import router
 from switch2_controller_api.controller import (
     AdapterUnavailableError,
     Controller,
-    InvalidMacroError,
     NotConnectedError,
 )
 from switch2_controller_api.settings import settings
@@ -41,9 +42,15 @@ app = FastAPI(
 app.include_router(router)
 
 
-@app.exception_handler(InvalidMacroError)
-async def invalid_macro(_: Request, exc: InvalidMacroError) -> JSONResponse:
-    return JSONResponse(status_code=422, content={"detail": str(exc)})
+@app.exception_handler(RequestValidationError)
+async def invalid_request(_: Request, exc: RequestValidationError) -> JSONResponse:
+    # FastAPI の既定の handler は誤りに入力値を含めて返すので、64 KiB までの macro をそのまま返し、JSON の NaN・Infinity
+    # (inf・nan として検査に届く) では応答を JSON にできずに 500 になる。入力値を除いた同じ形で返す
+    errors = [
+        {key: value for key, value in error.items() if key != "input"}
+        for error in exc.errors()
+    ]
+    return JSONResponse(status_code=422, content={"detail": jsonable_encoder(errors)})
 
 
 @app.exception_handler(NotConnectedError)

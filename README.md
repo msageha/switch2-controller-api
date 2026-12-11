@@ -15,8 +15,8 @@ flowchart LR
 
 ## 動かす環境
 
-- Debian 13 と、Bluetooth Classic (BR/EDR) に対応したアダプタ。BLE は使いません。
-- BlueZ の input plugin を外して bluetoothd を動かすので、ほかの Bluetooth 機器 (キーボード等) と同じホストでは使えません。専用の VM などで動かします。
+- Debian 13 と、Bluetooth Classic (BR/EDR) に対応したアダプタ 1 つ。BLE は使いません。アダプタが複数あると、nuxbt が使うアダプタが API の起動ごとに変わりうるので、ペアリングしたアダプタと食い違います。
+- input plugin が HID の L2CAP の PSM を先に取らないよう、BlueZ の plugin をすべて外して bluetoothd を動かすので、ほかの Bluetooth 機器 (キーボード等) と同じホストでは使えません。専用の VM などで動かします。
 - LXC などネットワーク名前空間を分けたコンテナでは動きません。カーネルは Bluetooth のソケットをホストのネットワーク名前空間でしか作らせないためです。
 
 ## デプロイ
@@ -35,14 +35,16 @@ DEPLOY_HOST=<user>@<host> mise run deploy
 
 API は `http://<host>:8000` で待ち受けます。Swagger UI は `/docs` です。
 
+nuxbt の常駐プロセス (controller を管理する process と、ペアリングを承認する agent) が終わるか、再接続を見張る処理が止まると、API は非 0 で終了するか unit の watchdog に止められ、systemd が起動し直します。watchdog に止められたときは、止まった箇所として全 thread の traceback を journal に残します。
+
 ### 設定
 
 `/etc/switch2-controller-api.env` に環境変数で書き、`sudo systemctl restart switch2-controller-api` で反映します。
 
-| 変数             | 既定値 | 説明                                                                                             |
-| ---------------- | ------ | ------------------------------------------------------------------------------------------------ |
-| `SWITCH_ADDRESS` | (なし) | 起動時と切断時に再接続する Switch 2 の Bluetooth アドレス。ペアリング後に `/api/status` で分かる |
-| `RETRY_INTERVAL` | `60`   | Switch に接続できないときに再接続を試す間隔 (秒)                                                 |
+| 変数             | 既定値 | 説明                                                                                                                                                                                                                                   |
+| ---------------- | ------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `SWITCH_ADDRESS` | (なし) | 起動時と切断の後に再接続する Switch の Bluetooth アドレス。ペアリング後に `/api/status` で分かる。省略すると、ペアリングで決まった対象を、API が起動し直したとき (上の自動の起動し直しを含む) に忘れる。再接続のしかたは「接続」を参照 |
+| `RETRY_INTERVAL` | `60`   | Switch に接続できないときに controller を作り直す間隔 (秒)。link key のある Switch へはこちらから再接続し、無い Switch には待ち受けを作り直す (待ち受けている間は作り直さない)                                                         |
 
 ## 使い方
 
@@ -50,37 +52,62 @@ API は `http://<host>:8000` で待ち受けます。Swagger UI は `/docs` で�
 
 1. `POST /api/pair` を送る。
 2. Switch 2 で「コントローラー」→「持ちかた/順番を変える」を開く。
-3. `GET /api/status` の `state` が `connected` になれば完了。`switch_address` を `SWITCH_ADDRESS` に設定しておくと、再起動後も自動で再接続する。
+3. `GET /api/status` の `state` が `connected` になったら、`POST /api/press` で `a` を 1 回だけ押し、画面が閉じるまで待つ。
+4. `switch_address` を `SWITCH_ADDRESS` に設定しておくと、API が起動し直した後もその Switch を再接続の対象にする (しかたは次の節)。
 
 ### 接続
 
-| 操作                                                                | Endpoint               |
-| ------------------------------------------------------------------- | ---------------------- |
-| 接続状態 (`state`・再接続の対象の `switch_address`・直近の `error`) | `GET /api/status`      |
-| ペアリングを待つ                                                    | `POST /api/pair`       |
-| 登録済みの Switch へ接続し直す (`switch_address` は省略可)          | `POST /api/reconnect`  |
-| 切断し、自動の再接続も止める                                        | `POST /api/disconnect` |
+| 操作                                                                                                                      | Endpoint               |
+| ------------------------------------------------------------------------------------------------------------------------- | ---------------------- |
+| 接続状態 (`state`・再接続の対象の `switch_address`・直近の `error`・player 番号の `player`・BlueZ から読んだ `bluetooth`) | `GET /api/status`      |
+| ペアリングを待つ                                                                                                          | `POST /api/pair`       |
+| 再接続の対象の Switch へ接続し直す。link key の無い Switch には待ち受けを作り直す (body と `switch_address` は省略可)     | `POST /api/reconnect`  |
+| 切断し、自動の再接続も止める                                                                                              | `POST /api/disconnect` |
 
-接続が切れると、`RETRY_INTERVAL` 秒ごとに再接続を試します。Switch 2 がスリープ中か、「持ちかた/順番を変える」の画面を開いている間は再接続できません。
+接続が切れると、nuxbt が同じ Switch へ 2 回まで再接続を試し (`state` は `reconnecting`)、失敗すると待ち受け (`connecting`) に移ります。その後の動きは、再接続の対象の link key を BlueZ が保存しているか (`/api/status` の `bluetooth.switch_bonded`) で変わります。
+
+- 保存しているとき: `RETRY_INTERVAL` 秒ごとに controller を作り直し、こちらから再接続を試します。
+- 保存していないとき: こちらからは接続せず、待ち受けを続けて本体からの再接続・再ペアリングを待ちます。Switch 2 はペアリングで No Bonding を指定するので、BlueZ は link key を保存せず、こちらから接続しても認証できません。本体から接続してこなければ、「持ちかた/順番を変える」を開いて再ペアリングし、ペアリングの手順 3 と同じく `a` を 1 回押して画面を閉じます。
+
+controller の process が落ちると `state` は `crashed` になり、理由を `error` と journal に残します。再接続の対象があれば、`RETRY_INTERVAL` 秒以内に controller を作り直します。
+
+Switch 2 がスリープ中は再接続できません。Switch 2 のスリープは、この API が模す Switch 1 世代の Pro Controller では解除できないので、本体の電源ボタンか Joy-Con 2・Switch 2 の Pro Controller で解除します。こちらから再接続するときは、「持ちかた/順番を変える」の画面を閉じておきます。
+
+再ペアリングでも繋がらない (本体が以前の key で接続を繰り返し、`state` が `connecting` のまま) ときは、次の順に試します。
+
+1. Switch 2 の電源を切って入れ直す (スリープでは足りない)。
+2. Switch 2 の「設定」→「コントローラーと周辺機器」→「コントローラーとの通信を切る」の後、「持ちかた/順番を変える」から再ペアリングする。純正品を含め、登録済みのコントローラーはすべて解除される。
+3. アダプタの Bluetooth アドレスを変え、新しいコントローラーとして再ペアリングする。変え方はアダプタによる (`btmgmt public-addr`、Broadcom の vendor command 等)。
 
 ### 入力
 
-入力は Switch に接続しているときだけ受け付け、未接続なら `409` を返します。`202` は入力の列に積んだことを示し、Switch に届いたかは示しません。
+`/api/clear` を除く入力は、Switch に接続しているときだけ受け付け、未接続なら `409` を返します。`202` は入力の列に積んだことを示し、Switch に届いたかは示しません。接続が切れると、再接続の後に古い入力を流さないよう、積んであった入力を捨てます。
 
 ```bash
 curl -X POST http://<host>:8000/api/press -H 'Content-Type: application/json' -d '{"buttons": ["a"]}'
 curl -X POST http://<host>:8000/api/stick -H 'Content-Type: application/json' -d '{"stick": "left", "x": 0, "y": 100, "duration": 0.5}'
 curl -X POST http://<host>:8000/api/macro -H 'Content-Type: application/json' -d '{"macro": "LOOP 3\n  A 0.1s\n  0.2s"}'
+curl -X POST http://<host>:8000/api/clear
 ```
 
-| Endpoint          | Body                                                                                          |
-| ----------------- | --------------------------------------------------------------------------------------------- |
-| `POST /api/press` | `buttons` (同時に押すボタン)・`duration` (秒、既定 0.1)                                       |
-| `POST /api/stick` | `stick` (`left` / `right`)・`x`・`y` (-100〜100、右・上が正)・`duration` (秒、既定 0.3)       |
-| `POST /api/macro` | `macro` (nuxbt の macro。1 行に同時に入れる入力と秒数。`LOOP <回数>`・`HOLD <入力>` も使える) |
+| Endpoint          | Body                                                                                                                                   |
+| ----------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| `POST /api/press` | `buttons` (同時に押すボタン)・`duration` (秒、既定 0.1)                                                                                |
+| `POST /api/stick` | `stick` (`left` / `right`)・`x`・`y` (-100〜100、右・上が正)・`duration` (秒、既定 0.3)                                                |
+| `POST /api/macro` | `macro` (書式は下記)                                                                                                                   |
+| `POST /api/clear` | なし。実行中と待ち行列の入力を捨て、押している入力を離す (次の入力は 0.05 秒後から始まる。接続は保つ)。未接続なら何もせず `202` を返す |
 
 ボタン名は `a` `b` `x` `y` `l` `r` `zl` `zr` `plus` `minus` `home` `capture` `l3` `r3` `up` `down` `left` `right` です。
-macro の中では nuxbt の名前 (`A`・`ZL`・`DPAD_UP`・`L_STICK_PRESS`・`L_STICK@+100-050` 等) を使います。
+
+macro は、1 行に同時に入れる入力と、それを続ける秒数を書きます (例: `A B 0.1s`、`L_STICK@+100-050 0.5s`、待つだけなら `0.2s`)。
+
+- 入力の名前は `A` `B` `X` `Y` `L` `R` `ZL` `ZR` `PLUS` `MINUS` `HOME` `CAPTURE` `L_STICK_PRESS` `R_STICK_PRESS` `DPAD_UP` `DPAD_DOWN` `DPAD_LEFT` `DPAD_RIGHT` です。スティックは `L_STICK@` / `R_STICK@` の後に x と y (右・上が正) を符号付きの 3 桁で書きます。
+- `LOOP <回数>` は続く行を回数だけ繰り返し、`HOLD <入力>` は続く行の間その入力を押し続けます (前後に、その入力だけを押す 0.05 秒の行が入ります)。続く行は `LOOP`・`HOLD` の行より深く字下げ (空白かタブ) し、同じ段の行は同じ字下げにします。
+- `#` で始まる行はコメントとして無視します。改行は LF か CRLF に限り、コメント以外の行は、表示できる ASCII 文字とタブに限ります。
+- 秒数は小数 3 桁・1 行 60 秒まで、スティックの値は ±100 まで、`LOOP` と `HOLD` を展開した後は 1〜10,000 行です。
+- 最後の行で入力を押したままなら、続けて送った入力と 1 回の長押しにつながらないよう、0.05 秒離す行を足します。
+
+合わない macro には、ほかの検証の誤りと同じ形の `422` を返し、理由 (行に原因があれば行番号) を `detail` の `msg` に入れます。
 
 ## 開発
 
@@ -107,7 +134,7 @@ nuxbt が依存する dbus-python と PyGObject は Linux でしか build でき
 
 次は 7 日を待たずに PR になります。脆弱性の alert による更新 (自動では merge しない)、dope-corp/.github の preset と reusable workflow の更新 (minor / patch は自動で merge する)、action の同じ tag のまま commit SHA だけが変わる更新 (digest) です。Docker の image の digest は、Docker Hub がその tag を最後に push した時刻から 7 日を待ちます。prek が hook 用に作る隔離環境 (commitlint 等) の推移的な依存にも猶予はかかりません。
 
-minor / patch、`uv.lock` の再解決、CI の verify job が使う Debian の image の digest は、CI が通れば Renovate が自動で merge します。`.python-version` の Python の minor は、nuxbt 等の対応を確かめてから手で上げます。`mise.toml` の `[tools]` を手で変えたら、`mise lock` で `mise.lock` を追従させて同じ commit に含めます。
+minor / patch、`uv.lock` の再解決、CI の verify job が使う Debian の image の digest は、CI が通れば Renovate が自動で merge します。nuxbt は `controller.py` が内部を差し替えるので版を固定し、更新の PR は自動で merge しません。差し替えが今も効くかを確かめ、`src/switch2_controller_api/controller.py` の `_PATCHED_NUXBT_VERSION` を同じ PR で新しい版に変えてから、手で merge します (変えないと import で止まり、CI の verify job が落ちます)。`.python-version` の Python の minor は、nuxbt 等の対応を確かめてから手で上げます。`mise.toml` の `[tools]` を手で変えたら、`mise lock` で `mise.lock` を追従させて同じ commit に含めます。
 
 共通ファイルは [dope-corp/template](https://github.com/dope-corp/template) から取り込んでいます。`mise run template-diff` で template の main との差分を表示します。
 
