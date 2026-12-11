@@ -235,7 +235,6 @@ class Controller:
             # 切断と controller の作り直しで、controller の process は積んだ入力を捨てる
             pending_input_seconds = (
                 self._settle_pending_inputs(details, time.monotonic())
-                / CYCLES_PER_SECOND
                 if state is ConnectionState.CONNECTED
                 else 0.0
             )
@@ -265,9 +264,8 @@ class Controller:
             if state is not ConnectionState.CONNECTED:
                 raise NotConnectedError(f"controller is {state}")
             now = time.monotonic()
-            pending = self._settle_pending_inputs(details, now)
-            if pending > MAX_PENDING_INPUT_SECONDS * CYCLES_PER_SECOND:
-                pending_seconds = pending / CYCLES_PER_SECOND
+            pending_seconds = self._settle_pending_inputs(details, now)
+            if pending_seconds > MAX_PENDING_INPUT_SECONDS:
                 raise InputBacklogError(
                     f"{pending_seconds:.0f}s of input is waiting; wait or send /api/clear",
                     retry_after=pending_seconds - MAX_PENDING_INPUT_SECONDS,
@@ -278,8 +276,8 @@ class Controller:
             self._pending_inputs.append(_PendingInput(macro_id, macro.cycles, now))
             return macro_id
 
-    def _settle_pending_inputs(self, details: dict[str, Any], now: float) -> int:
-        """完了した入力と前の接続に送った入力を外し、実行を待つ入力 (実行中の入力の残りを含む) の周期の数の見込みを返す。
+    def _settle_pending_inputs(self, details: dict[str, Any], now: float) -> float:
+        """完了した入力と前の接続に送った入力を外し、実行を待つ入力 (実行中の入力の残りを含む) の秒数の見込みを返す。
 
         見込みは、controller の process が報告した完了で確かめる。経過した時間だけで減らすと、controller の process が
         遅れた分 (CPU の不足、長い macro の展開) が見込みに入らず、実際に溜まる入力が上限を超えていく。
@@ -295,7 +293,7 @@ class Controller:
                 while self._pending_inputs.popleft().macro_id != finished_id:
                     pass
         if not self._pending_inputs:
-            return 0
+            return 0.0
         # 先頭の入力は、送った時刻と、その前の入力が完了した時刻の遅い方に始まる。経過した分を見込みから引くが、
         # 完了の報告が無い間は、先頭の入力の見込みより多くは引かない
         head = self._pending_inputs[0]
@@ -303,7 +301,8 @@ class Controller:
         elapsed = min(
             max(math.floor((now - started_at) * CYCLES_PER_SECOND), 0), head.cycles
         )
-        return sum(entry.cycles for entry in self._pending_inputs) - elapsed
+        pending_cycles = sum(entry.cycles for entry in self._pending_inputs) - elapsed
+        return pending_cycles / CYCLES_PER_SECOND
 
     def _details(self) -> dict[str, Any] | None:
         """今の controller の nuxbt の state の写し。controller が無ければ None。
