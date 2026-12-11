@@ -105,7 +105,7 @@ nuxbt が依存する dbus-python と PyGObject は Linux でしか build でき
 | `uv.lock` の再解決 (`lockFileMaintenance`) | `pyproject.toml` の `[tool.uv] exclude-newer` |
 | 手元の `mise use` / `mise upgrade`         | `mise.toml` の `minimum_release_age`          |
 
-次は 7 日を待たずに PR になります。脆弱性の alert による更新 (自動では merge しない)、dope-corp/.github の preset と reusable workflow の更新、同じ tag のまま commit SHA だけが変わる更新 (digest) です。prek が hook 用に作る隔離環境 (commitlint 等) の推移的な依存にも猶予はかかりません。
+次は 7 日を待たずに PR になります。脆弱性の alert による更新 (自動では merge しない)、dope-corp/.github の preset と reusable workflow の更新 (minor / patch は自動で merge する)、action の同じ tag のまま commit SHA だけが変わる更新 (digest) です。Docker の image の digest は、Docker Hub がその tag を最後に push した時刻から 7 日を待ちます。prek が hook 用に作る隔離環境 (commitlint 等) の推移的な依存にも猶予はかかりません。
 
 minor / patch、`uv.lock` の再解決、CI の verify job が使う Debian の image の digest は、CI が通れば Renovate が自動で merge します。`.python-version` の Python の minor は、nuxbt 等の対応を確かめてから手で上げます。`mise.toml` の `[tools]` を手で変えたら、`mise lock` で `mise.lock` を追従させて同じ commit に含めます。
 
