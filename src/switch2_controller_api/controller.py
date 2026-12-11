@@ -3,158 +3,44 @@
 nuxbt の API は multiprocessing の Manager の proxy を共有するので、呼び出しは 1 つの lock で直列化する。
 """
 
-import functools
 import logging
-import re
+import os
 import signal
+import socket
 import threading
 import time
 from dataclasses import dataclass
 from enum import StrEnum
+from typing import Any
 
-import dbus
 import dbus.exceptions
-import dbus.mainloop.glib
-import nuxbt.controller.server
-import nuxbt.nuxbt
-from gi.repository import GLib
 from nuxbt import PRO_CONTROLLER, Nuxbt
-from nuxbt.agent import (
-    AGENT_MANAGER_INTERFACE,
-    BLUEZ_OBJECT_PATH,
-    SERVICE_NAME,
-    BlueZAgent,
-)
-from nuxbt.bluez import find_devices_by_alias
+
+from switch2_controller_api.bluez import BluetoothStatus, bluetooth_status, is_bonded
+from switch2_controller_api.errors import AdapterUnavailableError, NotConnectedError
+from switch2_controller_api.nuxbt_patches import CLEAR_INPUT, input_for_connection
 
 logger = logging.getLogger(__name__)
 
-_AGENT_PATH = "/org/bluez/nuxbt_agent"
-# BlueZ が Switch に付ける alias。Switch 2 もこの名前で現れる。
-_SWITCH_ALIAS = "Nintendo Switch"
-
-
-def _run_agent_loop() -> None:
-    # nuxbt の既定 (DisplayYesNo) ではなく NoInputNoOutput で agent を登録し、
-    # Switch 2 とのペアリングを確認の手順の無い Just Works で済ませる。
-    dbus.mainloop.glib.DBusGMainLoop(set_as_default=True)
-    bus = dbus.SystemBus()
-    _agent = BlueZAgent(bus, _AGENT_PATH)
-    manager = dbus.Interface(
-        bus.get_object(SERVICE_NAME, BLUEZ_OBJECT_PATH), AGENT_MANAGER_INTERFACE
-    )
-    manager.RegisterAgent(_AGENT_PATH, "NoInputNoOutput")
-    manager.RequestDefaultAgent(_AGENT_PATH)
-    GLib.MainLoop().run()
-
-
-# Nuxbt() は agent の process の target をこの module の global から引くので、生成より前に差し替える。
-nuxbt.nuxbt.run_agent_loop = _run_agent_loop
-# nuxbt (3.3.8 で確認) の controller の process は、接続を待つ間の watchdog を daemon でない thread で動かす。
-# remove_controller の SIGTERM で main thread が終わっても process がその thread を待って残り、
-# 残った process がアダプタを操作し続けるので、daemon thread にして SIGTERM で終わらせる。
-nuxbt.controller.server.Thread = functools.partial(threading.Thread, daemon=True)
-
-
-class Button(StrEnum):
-    A = "a"
-    B = "b"
-    X = "x"
-    Y = "y"
-    L = "l"
-    R = "r"
-    ZL = "zl"
-    ZR = "zr"
-    PLUS = "plus"
-    MINUS = "minus"
-    HOME = "home"
-    CAPTURE = "capture"
-    L3 = "l3"
-    R3 = "r3"
-    UP = "up"
-    DOWN = "down"
-    LEFT = "left"
-    RIGHT = "right"
-
-    @property
-    def macro_token(self) -> str:
-        return _MACRO_TOKENS[self]
-
-
-_MACRO_TOKENS = {
-    Button.A: "A",
-    Button.B: "B",
-    Button.X: "X",
-    Button.Y: "Y",
-    Button.L: "L",
-    Button.R: "R",
-    Button.ZL: "ZL",
-    Button.ZR: "ZR",
-    Button.PLUS: "PLUS",
-    Button.MINUS: "MINUS",
-    Button.HOME: "HOME",
-    Button.CAPTURE: "CAPTURE",
-    Button.L3: "L_STICK_PRESS",
-    Button.R3: "R_STICK_PRESS",
-    Button.UP: "DPAD_UP",
-    Button.DOWN: "DPAD_DOWN",
-    Button.LEFT: "DPAD_LEFT",
-    Button.RIGHT: "DPAD_RIGHT",
-}
-
-
-class Stick(StrEnum):
-    LEFT = "left"
-    RIGHT = "right"
-
-
-_STICK_TOKENS = {Stick.LEFT: "L_STICK", Stick.RIGHT: "R_STICK"}
-
-# nuxbt は解釈できない macro を controller の process の中で例外にし、Switch との接続を落とすので、送る前に形を検める。
-_MACRO_INPUT = (
-    rf"(?:{'|'.join(_MACRO_TOKENS.values())}|[LR]_STICK@[+-]\d{{3}}[+-]\d{{3}})"
-)
-_MACRO_LINE = re.compile(
-    rf"\s*(?:#.*|LOOP \d+|HOLD(?: {_MACRO_INPUT})+|(?:{_MACRO_INPUT} )*\d+(?:\.\d+)?s)?\s*"
-)
-
-
-class InvalidMacroError(ValueError):
-    pass
-
-
-class NotConnectedError(RuntimeError):
-    pass
-
-
-class AdapterUnavailableError(RuntimeError):
-    pass
-
-
-def validate_macro(macro: str) -> None:
-    """nuxbt の macro の構文 (入力と秒数の行・``LOOP``・``HOLD``・``#`` のコメント) に合わない行があれば送出する。
-
-    :raises InvalidMacroError: 解釈できない行がある
-    """
-    for number, line in enumerate(macro.splitlines(), start=1):
-        if not _MACRO_LINE.fullmatch(line):
-            raise InvalidMacroError(f"invalid macro line {number}: {line!r}")
-
-
-def press_macro(buttons: list[Button], *, duration: float) -> str:
-    """``buttons`` を同時に ``duration`` 秒押して離す macro。"""
-    tokens = " ".join(button.macro_token for button in buttons)
-    # 押した直後の入力と区別されるよう、離した状態を 1 周期ぶん送る。
-    return f"{tokens} {duration}s\n0.05s"
-
-
-def stick_macro(stick: Stick, *, x: int, y: int, duration: float) -> str:
-    """``stick`` を (x, y) (-100〜100、右・上が正) に ``duration`` 秒倒して戻す macro。"""
-    position = f"{x:+04d}{y:+04d}"
-    return f"{_STICK_TOKENS[stick]}@{position} {duration}s\n0.05s"
+# nuxbt の reconnect() は PSM 17 と 19 へ順に L2CAP で接続し、kernel は応答の無い L2CAP の接続を 40 秒で打ち切る
+# (L2CAP_CONN_TIMEOUT)。接続した後の handshake の待ちには期限が無い。reconnect() 1 回分 (2 本分) より長く reconnecting が
+# 続いたら、止まったものとして controller を作り直す。切断の後の nuxbt は reconnect() を 2 回試すので、2 回目の途中で
+# 作り直すことがあるが、作り直した controller が再接続か待ち受けを続ける
+_RECONNECTING_TIMEOUT = 90.0
 
 
 class ConnectionState(StrEnum):
+    """Switch との接続の状態。
+
+    - disconnected: controller が無い (SWITCH_ADDRESS を設定せずに起動した直後、/api/disconnect の後、作るのに失敗した後)
+    - initializing: controller を作っている
+    - connecting: Switch からの接続 (ペアリング・再接続) を待ち受けている。接続してきた Switch との初期化の間も含む
+    - reconnecting: こちらから Switch へ接続している
+    - connected: Switch に接続していて、入力を受け付ける
+    - crashed: controller の process が終わった。再接続の対象があれば、RETRY_INTERVAL 秒以内に作り直す。
+      無ければ /api/pair か /api/reconnect を送るまでこのまま
+    """
+
     DISCONNECTED = "disconnected"
     INITIALIZING = "initializing"
     CONNECTING = "connecting"
@@ -168,12 +54,58 @@ class Status:
     state: ConnectionState
     switch_address: str | None
     error: str | None
+    player: int | None
+    bluetooth: BluetoothStatus | None
+
+
+def _process_exited(pid: int) -> bool:
+    """``pid`` の process が終わっているか (Linux の /proc で見る)。
+
+    controller の process は終わった後も、command manager が回収するまで zombie として残る。回収は次の controller を
+    作るとき (Process.start) か外すとき (join) なので、Controller がその controller を使う間に pid が別の process に移ることは無い。
+    """
+    try:
+        with open(f"/proc/{pid}/stat", "rb") as stat_file:
+            stat = stat_file.read()
+    except FileNotFoundError:
+        return True
+    # 2 つ目の field (実行ファイル名) は空白と括弧を含みうるので、最後の ')' の後の状態 (3 つ目の field) を見る
+    return stat.rsplit(b")", 1)[1].split()[0] in {b"Z", b"X"}
+
+
+def _connection_state(details: dict[str, Any] | None) -> ConnectionState:
+    """controller の nuxbt の state の写し (``Controller._details``) から決めた接続の状態。"""
+    if details is None:
+        return ConnectionState.DISCONNECTED
+    state = ConnectionState(details["state"])
+    pid = details.get("pid")
+    if (
+        state is not ConnectionState.CRASHED
+        and pid is not None
+        and _process_exited(pid)
+    ):
+        return ConnectionState.CRASHED
+    return state
+
+
+def _notify_systemd(state: str) -> None:
+    """systemd が通知の socket を渡していれば state を送る。systemd の外で動かしているときは何もしない。"""
+    address = os.environ.get("NOTIFY_SOCKET")
+    if not address:
+        return
+    if address.startswith("@"):
+        address = "\0" + address[1:]
+    with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as sock:
+        sock.sendto(state.encode(), address)
 
 
 class Controller:
-    """Switch 2 に 1 台の Pro Controller として接続し、接続が切れたら再接続し続ける。
+    """Switch 2 に 1 台の Pro Controller として接続し、接続が切れたら再接続を待つ。
 
     再接続の対象は、設定・``reconnect`` で渡した address か、ペアリングで接続した Switch の address。
+    対象の link key を BlueZ が保存している (Bonded) ときは、こちらから一定の間隔で再接続を試す。
+    保存していないとき (Switch 2 はペアリングで No Bonding を指定するので、BlueZ は保存しない) は、こちらから接続しても認証できないので、
+    待ち受けを続けて本体からの再接続・再ペアリングを待つ。
     """
 
     def __init__(self, *, switch_address: str | None, retry_interval: float) -> None:
@@ -195,6 +127,12 @@ class Controller:
         self._retry_interval = retry_interval
         self._next_retry = 0.0
         self._error: str | None = None
+        # watcher が最後に見た controller の index と状態、その状態を見始めた時刻
+        self._observed: tuple[int | None, ConnectionState] = (
+            None,
+            ConnectionState.DISCONNECTED,
+        )
+        self._observed_since = time.monotonic()
         self._stopped = threading.Event()
         self._watcher = threading.Thread(target=self._watch, daemon=True)
 
@@ -215,10 +153,12 @@ class Controller:
         """
         with self._lock:
             self._switch_address = None
-            self._attach()
+            self._attach(reconnect_address=None)
 
     def reconnect(self, switch_address: str | None) -> None:
         """``switch_address`` (省略すると今の再接続の対象) の Switch へ接続し直す。
+
+        link key を BlueZ が保存していない Switch には、こちらから接続せず、待ち受けを作り直す。
 
         :raises NotConnectedError: address を省略し、再接続の対象も無い
         :raises AdapterUnavailableError: Bluetooth のアダプタを使えない
@@ -229,8 +169,9 @@ class Controller:
                 raise NotConnectedError(
                     "no Switch to reconnect to: pair first or pass switch_address"
                 )
+            bonded = is_bonded(address)
             self._switch_address = address
-            self._attach()
+            self._attach(reconnect_address=address if bonded else None)
 
     def disconnect(self) -> None:
         """接続を切り、自動の再接続も止める。"""
@@ -238,13 +179,39 @@ class Controller:
             self._switch_address = None
             self._detach()
 
+    def clear_input(self) -> None:
+        """実行中と待ち行列の入力を捨て、押している入力を離す。Switch に接続していなければ何もしない。"""
+        with self._lock:
+            details = self._details()
+            # 積んだ入力は切断のときに捨てている。再接続を待つ間に送ると、再接続の後に処理され、
+            # nuxbt が再接続の中で入れる入力 (待ち受けに戻って接続されたときの L+R) まで消す
+            if _connection_state(details) is ConnectionState.CONNECTED:
+                self._nx.macro(
+                    self._index, input_for_connection(details, CLEAR_INPUT), block=False
+                )
+
     def status(self) -> Status:
         with self._lock:
-            return Status(
-                state=self._state(),
-                switch_address=self._switch_address,
-                error=self._error,
+            details = self._details()
+            state = _connection_state(details)
+            # player 番号は接続している間にしか書かないので、切断の後も前の接続の番号が state に残る
+            player = (
+                details.get("player_number")
+                if state is ConnectionState.CONNECTED
+                else None
             )
+            adapter_path = details["adapter_path"] if details is not None else None
+            switch_address = self._switch_address
+            error = self._error
+        # bluetoothd が応答しないと D-Bus の呼び出しは数秒待つので、その間 watcher と入力を止めないよう
+        # lock の外で読む
+        return Status(
+            state=state,
+            switch_address=switch_address,
+            error=error,
+            player=player,
+            bluetooth=bluetooth_status(adapter_path, switch_address),
+        )
 
     def send_macro(self, macro: str) -> str:
         """macro を入力の列に積み、完了を待たずに macro の ID を返す。
@@ -252,81 +219,101 @@ class Controller:
         :raises NotConnectedError: Switch に接続していない
         """
         with self._lock:
-            state = self._state()
+            details = self._details()
+            state = _connection_state(details)
             if state is not ConnectionState.CONNECTED:
                 raise NotConnectedError(f"controller is {state}")
-            return self._nx.macro(self._index, macro, block=False)
+            return self._nx.macro(
+                self._index, input_for_connection(details, macro), block=False
+            )
 
-    def _state(self) -> ConnectionState:
-        if self._index is None:
-            return ConnectionState.DISCONNECTED
-        controller = self._nx.state.get(self._index)
-        if controller is None:
-            return ConnectionState.CRASHED
-        return ConnectionState(controller["state"])
+    def _details(self) -> dict[str, Any] | None:
+        """今の controller の nuxbt の state の写し。controller が無ければ None。
 
-    def _attach(self) -> None:
+        状態・接続の番号・pid は、別々に読むと間に切断と再接続が挟まりうるので、1 回で読んだ写しから決める。
+        """
+        return self._nx.state[self._index].copy() if self._index is not None else None
+
+    def _attach(self, *, reconnect_address: str | None) -> None:
         self._detach()
         self._next_retry = time.monotonic() + self._retry_interval
         try:
             self._index = self._nx.create_controller(
-                PRO_CONTROLLER, reconnect_address=self._switch_address
+                PRO_CONTROLLER, reconnect_address=reconnect_address
             )
         except (ValueError, dbus.exceptions.DBusException) as e:
             self._error = f"bluetooth adapter unavailable: {e}"
             raise AdapterUnavailableError(self._error) from e
-        self._error = None
 
     def _detach(self) -> None:
         if self._index is None:
             return
-        try:
-            self._nx.remove_controller(self._index)
-        except ValueError:
-            # nuxbt の process が落ちた controller は state から消えていて、remove_controller が ValueError になる。
-            logger.info("controller %d was already gone", self._index)
+        self._nx.remove_controller(self._index)
         self._index = None
 
     def _watch(self) -> None:
         while not self._stopped.wait(1):
-            with self._lock:
-                try:
+            try:
+                with self._lock:
                     self._tick()
-                except AdapterUnavailableError:
-                    logger.exception("reconnect failed")
+            except AdapterUnavailableError:
+                logger.exception("reconnect failed")
+            except Exception:
+                # 想定外の例外の後は nuxbt の process や共有の state が壊れていて、自動の再接続を続けられない。
+                # 非 0 で終了し、systemd に API ごと起動し直させる (unit の Restart=on-failure)。
+                logger.critical(
+                    "controller watcher failed; exiting so that systemd restarts the API",
+                    exc_info=True,
+                )
+                os._exit(1)
+            # watcher が回っていることを systemd に伝える。lock の待ちや nuxbt の呼び出しで止まると届かなくなり、
+            # unit の WatchdogSec を過ぎると systemd が API を起動し直す。
+            _notify_systemd("WATCHDOG=1")
 
     def _tick(self) -> None:
-        state = self._state()
+        manager_alive = self._nx.controllers.is_alive()
+        agent_alive = self._nx.agent_process.is_alive()
+        nuxbt_alive = manager_alive and agent_alive
+        if not nuxbt_alive:
+            raise RuntimeError(
+                f"a nuxbt process exited (command manager alive: {manager_alive}, agent alive: {agent_alive})"
+            )
+        details = self._details()
+        state = _connection_state(details)
+        now = time.monotonic()
+        # 作り直した controller は、前の controller と同じ状態でも、作り直した後から時間を数える
+        changed = (self._index, state) != self._observed
+        if changed:
+            self._observed = (self._index, state)
+            self._observed_since = now
+        # ペアリングした直後に切断されても対象を覚えるよう、connected を見たときに限らず、nuxbt が記録した接続先を取る
+        if self._switch_address is None and details and details["last_connection"]:
+            self._switch_address = details["last_connection"]
+            logger.info("paired with %s", self._switch_address)
         if state is ConnectionState.CONNECTED:
-            if self._switch_address is None:
-                self._remember_paired_switch()
+            # 失敗の理由は、作り直した後も接続するまで残す (作り直しは失敗を見た tick の中で起きうる)
+            self._error = None
             return
         if state is ConnectionState.CRASHED:
-            controller = (
-                self._nx.state.get(self._index) if self._index is not None else None
-            )
-            self._error = (
-                controller and controller["errors"]
-            ) or "controller process exited"
-        # 接続できない Switch への再接続は、nuxbt がペアリングの待ち受け (connecting) に移って待ち続けるので、
-        # 一定の間隔で controller を作り直して再接続を試し続ける。
+            self._error = details["errors"] or "controller process exited"
+            if changed:
+                logger.error("controller %d stopped: %s", self._index, self._error)
         if (
-            self._switch_address is not None
-            and state
-            in {
-                ConnectionState.DISCONNECTED,
-                ConnectionState.CONNECTING,
-                ConnectionState.CRASHED,
-            }
-            and time.monotonic() >= self._next_retry
+            self._switch_address is None
+            or now < self._next_retry
+            or (
+                state is ConnectionState.RECONNECTING
+                and now - self._observed_since < _RECONNECTING_TIMEOUT
+            )
         ):
+            return
+        # bluetoothd に問い合わせられないときも、次に試すのは retry_interval の後にする
+        self._next_retry = now + self._retry_interval
+        if is_bonded(self._switch_address):
             logger.info("reconnecting to %s", self._switch_address)
-            self._attach()
-
-    def _remember_paired_switch(self) -> None:
-        addresses = find_devices_by_alias(_SWITCH_ALIAS)
-        if len(addresses) == 1:
-            self._switch_address = addresses[0]
-            logger.info("paired with %s", self._switch_address)
-        else:
-            self._error = f"cannot tell which Switch was paired from {addresses}: reconnect with switch_address"
+            self._attach(reconnect_address=self._switch_address)
+        elif state is not ConnectionState.CONNECTING:
+            # link key が無い相手には、こちらから接続しても認証できないので、待ち受けを作って本体からの再接続を待つ。
+            # 待ち受け (connecting) の間は、作り直すと本体からの接続を受けられない時間ができるので、そのまま続ける。
+            logger.info("waiting for %s to reconnect", self._switch_address)
+            self._attach(reconnect_address=None)
