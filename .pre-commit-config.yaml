@@ -20,7 +20,9 @@ repos:
         name: check toml (mise.lock)
         types: [text]
         files: (^|/)mise\.lock$
+      # 既定では staged の追加だけを見て、CI の mise run pre-commit では何も検査しないので、渡した全ファイルを検査する
       - id: check-added-large-files
+        args: [--enforce-all]
       - id: check-case-conflict
       - id: check-illegal-windows-names
       - id: check-executables-have-shebangs
@@ -58,6 +60,12 @@ repos:
         files: (^\.github/|(^|/)action\.ya?ml$)
         pass_filenames: false
         include_deleted: true
+      - id: shellcheck
+        name: Lint shell scripts with shellcheck
+        language: system
+        # jactionlint が run: に適用するのと同じく、optional check もすべて有効にする
+        entry: mise exec -- shellcheck --enable=all
+        types: [shell]
       - id: typos
         name: Check spelling with typos
         language: system

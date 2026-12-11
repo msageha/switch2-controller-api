@@ -14,13 +14,13 @@ DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends \
 id switch2-controller >/dev/null 2>&1 \
   || useradd --system --no-create-home --shell /usr/sbin/nologin switch2-controller
 
-rm -rf "$dest"
-python3 -m venv "$dest/.venv"
-"$dest/.venv/bin/pip" install --quiet --require-hashes -r "$src/requirements.txt"
-"$dest/.venv/bin/pip" install --quiet --no-deps "$src"
+rm -rf "${dest}"
+python3 -m venv "${dest}/.venv"
+"${dest}/.venv/bin/pip" install --quiet --require-hashes -r "${src}/requirements.txt"
+"${dest}/.venv/bin/pip" install --quiet --no-deps "${src}"
 
-install -D -m 0644 "$src/deploy/bluetooth-override.conf" /etc/systemd/system/bluetooth.service.d/override.conf
-install -m 0644 "$src/deploy/switch2-controller-api.service" /etc/systemd/system/switch2-controller-api.service
+install -D -m 0644 "${src}/deploy/bluetooth-override.conf" /etc/systemd/system/bluetooth.service.d/override.conf
+install -m 0644 "${src}/deploy/switch2-controller-api.service" /etc/systemd/system/switch2-controller-api.service
 systemctl daemon-reload
 systemctl restart bluetooth
 systemctl enable switch2-controller-api
