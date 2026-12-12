@@ -66,16 +66,6 @@ def test_pairing_the_current_target_again_returns_to_reconnect(
     assert body["switch_address"] == PAIRED_SWITCH
 
 
-def test_pair_right_after_a_switch_connects_keeps_that_switch_as_the_target(
-    api: StartApi, switches: Switches
-) -> None:
-    with api(switch_address=PAIRED_SWITCH) as client:
-        wait_until(lambda: switches.created == [None])
-        switches.connect(OTHER_SWITCH)
-        response = client.post("/api/pair")
-    assert response.json()["switch_address"] == OTHER_SWITCH
-
-
 def test_pairing_reports_why_the_controller_failed_while_being_created(
     api: StartApi, switches: Switches
 ) -> None:
@@ -229,19 +219,6 @@ def test_reconnect_returns_when_the_switch_connects_before_reconnecting_is_seen(
     assert response.json()["state"] == "connected"
 
 
-def test_reconnect_right_after_a_bonded_switch_connects_uses_that_switch(
-    api: StartApi, switches: Switches
-) -> None:
-    switches.devices[BONDED_SWITCH] = BONDED
-    with api(switch_address=PAIRED_SWITCH) as client:
-        wait_until(lambda: switches.created == [None])
-        switches.connect(BONDED_SWITCH)
-        response = client.post("/api/reconnect")
-    assert response.status_code == 202
-    assert response.json()["switch_address"] == BONDED_SWITCH
-    assert switches.created == [None, BONDED_SWITCH]
-
-
 def test_reconnect_while_connected_to_a_switch_without_link_key_returns_409(
     connected: ApiClient, switches: Switches
 ) -> None:
@@ -379,14 +356,19 @@ def test_reconnect_after_disconnect_uses_the_kept_target(
     assert switches.created == [None, None]
 
 
-def test_a_different_switch_connecting_while_waiting_becomes_the_target(
+def test_a_different_switch_connecting_while_waiting_gets_no_input_and_is_disconnected(
     api: StartApi, switches: Switches
 ) -> None:
     with api(switch_address=PAIRED_SWITCH) as client:
         wait_until(lambda: switches.created == [None])
         switches.connect(OTHER_SWITCH)
-        wait_until(lambda: status(client)["switch_address"] == OTHER_SWITCH)
-        assert status(client)["state"] == "connected"
+        body = status(client)
+        assert body["state"] == "connecting"
+        assert body["switch_address"] == PAIRED_SWITCH
+        assert client.post("/api/press", json={"buttons": ["a"]}).status_code == 409
+        # 待ち受けを作り直して、その Switch との接続を切る
+        wait_until(lambda: switches.created == [None, None])
+    assert switches.sent == []
 
 
 def test_target_is_remembered_after_the_api_restarts(
@@ -404,16 +386,19 @@ def test_target_is_remembered_after_the_api_restarts(
     assert body["mode"] == "reconnect"
 
 
-def test_pairing_is_resumed_after_the_api_restarts(
+def test_pairing_stops_with_the_previous_target_when_the_api_restarts(
     api: StartApi, switches: Switches
 ) -> None:
-    with api() as client:
+    with api(switch_address=PAIRED_SWITCH) as client:
+        wait_until(lambda: switches.created == [None])
         client.post("/api/pair")
     with api() as client:
-        wait_until(lambda: switches.created == [None, None])
+        switches.clock.advance(RETRY_INTERVAL)
+        pass_one_check()
         body = status(client)
-    assert body["mode"] == "pairing"
-    assert body["state"] == "connecting"
+    assert body["mode"] == "stopped"
+    assert body["switch_address"] == PAIRED_SWITCH
+    assert switches.created == [None, None]
 
 
 def test_target_is_forgotten_when_the_saved_file_is_removed(
@@ -491,10 +476,6 @@ def test_disconnect_right_after_a_switch_connects_keeps_that_switch_as_the_targe
 def test_target_from_the_setting_is_remembered_after_the_setting_is_removed(
     api: StartApi, switches: Switches
 ) -> None:
-    with api() as client:
-        client.post("/api/pair")
-        switches.connect(OTHER_SWITCH)
-        wait_until(lambda: status(client)["switch_address"] == OTHER_SWITCH)
     with api(switch_address=PAIRED_SWITCH):
         pass
     with api(switch_address=None) as client:
@@ -502,7 +483,7 @@ def test_target_from_the_setting_is_remembered_after_the_setting_is_removed(
     assert body["switch_address"] == PAIRED_SWITCH
 
 
-def test_switch_address_setting_takes_precedence_over_the_remembered_target(
+def test_remembered_target_takes_precedence_over_the_switch_address_setting(
     api: StartApi, switches: Switches
 ) -> None:
     with api() as client:
@@ -511,7 +492,7 @@ def test_switch_address_setting_takes_precedence_over_the_remembered_target(
         wait_until(lambda: status(client)["switch_address"] == OTHER_SWITCH)
     with api(switch_address=PAIRED_SWITCH) as client:
         body = status(client)
-    assert body["switch_address"] == PAIRED_SWITCH
+    assert body["switch_address"] == OTHER_SWITCH
 
 
 def test_api_does_not_start_when_the_remembered_target_is_unreadable(

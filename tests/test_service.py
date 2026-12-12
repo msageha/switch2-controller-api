@@ -104,7 +104,7 @@ def test_api_keeps_telling_the_systemd_watchdog_that_it_is_alive(
     [
         pytest.param(lambda nuxbt: nuxbt.controllers, id="command manager"),
         pytest.param(lambda nuxbt: nuxbt.agent_process, id="agent"),
-        pytest.param(lambda nuxbt: nuxbt.manager._process, id="state manager"),
+        pytest.param(lambda nuxbt: nuxbt.manager_state, id="state manager"),
     ],
 )
 def test_api_exits_with_an_error_when_a_nuxbt_process_exits(

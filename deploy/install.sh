@@ -24,27 +24,33 @@ id switch2-controller >/dev/null 2>&1 \
 
 # service user が入れ、ほかの user が module を置けない mode にする (既にある directory の mode も直す)
 install -d -m 0755 "${dest}"
-# 新しい venv は deploy ごとに別の場所に作り、作れたときだけ .venv (symlink) を向け直す。作る途中で失敗しても、稼働中の
+# 新しい venv は deploy ごとに別の場所に作り、確かめた後に .venv (symlink) を向け直す。作る途中で失敗しても、稼働中の
 # venv は残る。venv は作った場所の path を console script の shebang 等に持つので、作った後に移さない
 venv="${dest}/venvs/$(date -u +%Y%m%dT%H%M%SZ)"
+# 切り替える前に失敗したら、使われない新しい venv を消す
+trap 'rm -rf "${venv}"' EXIT
 bash "${src}/deploy/build-venv.sh" "${src}" "${venv}"
-# 動いている API を止める前に、新しい版が今の設定を受け付けるかを、unit と同じ user と設定の file で確かめる
+# venv ごとに版を残し、.venv/REVISION が動いている版を示すようにする (手で前の venv に戻したときも食い違わない)
+install -m 0644 "${src}/REVISION" "${venv}/REVISION"
+# 動いている API を止める前に、新しい版を import でき (依存の欠け、nuxbt の版の確認)、今の設定を受け付けるかを、
+# unit と同じ user と設定の file で確かめる
 systemd-run --quiet --wait --pipe --collect \
   --property=User=switch2-controller --property=EnvironmentFile=-/etc/switch2-controller-api.env \
-  "${venv}/bin/python" -I -c 'import switch2_controller_api.settings'
+  "${venv}/bin/python" -I -c 'import switch2_controller_api.main'
 
 install -D -m 0644 "${src}/deploy/bluetooth-override.conf" /etc/systemd/system/bluetooth.service.d/switch2-controller-api.conf
 install -m 0644 "${src}/deploy/switch2-controller-api.service" /etc/systemd/system/switch2-controller-api.service
-install -m 0644 "${src}/REVISION" "${dest}/REVISION"
 systemctl daemon-reload
+# API を止めた後は、確かめ終えるまで何も出力しない。手元の deploy が中断して ssh の出力を読む側がいなくなると、
+# 次の出力で SIGPIPE になって終わり、API が止まったまま残るため
+systemctl enable --quiet switch2-controller-api
 # 動いている process が使う venv を、その下で消したり差し替えたりしないよう、API を止めてから向け直す
 systemctl stop switch2-controller-api
 rm -rf "${dest}/.venv"
 ln -s "${venv}" "${dest}/.venv"
-# bluetoothd の restart は、enable 済みのホストでは WantedBy=bluetooth.service により API も起動する。どちらの場合も、
-# 起動できたかは後の start で確かめる
+trap - EXIT
+# bluetoothd の restart で、WantedBy=bluetooth.service により API も起動する。起動できたかは後の start で確かめる
 systemctl restart bluetooth
-systemctl enable switch2-controller-api
 
 # -I: current directory の module を読まない
 health_check=("${dest}/.venv/bin/python" -I -c 'import sys, urllib.request; urllib.request.urlopen(sys.argv[1], timeout=2)'
@@ -58,8 +64,9 @@ if systemctl start switch2-controller-api; then
       sleep 5
       restarts="$(systemctl show --property NRestarts --value switch2-controller-api)"
       if [[ "${restarts}" == 0 ]] && "${health_check[@]}" 2>/dev/null; then
-        # 新しい venv で動き続けることを確かめてから、前に使っていた venv と、作る途中で失敗した venv を消す。
-        # 確かめられなければ、前の venv は戻せるよう残す
+        # 新しい venv で動き続けることを確かめてから、前に使っていた venv と、切り替えた後に失敗した venv を消す。
+        # 次の deploy が失敗したときの戻し先として、確かめたことを残す
+        touch "${venv}/VERIFIED"
         find "${dest}/venvs" -mindepth 1 -maxdepth 1 ! -path "${venv}" -exec rm -rf {} +
         exit 0
       fi
@@ -71,4 +78,12 @@ fi
 echo "switch2-controller-api did not stay up after the deploy; its status and log follow" >&2
 systemctl --no-pager status switch2-controller-api >&2 || true
 journalctl --no-pager -u switch2-controller-api -n 50 >&2 || true
+# 確かめ終えた deploy はほかの venv を消すので、VERIFIED のある venv は多くて 1 つ
+verified=("${dest}"/venvs/*/VERIFIED)
+if [[ -e "${verified[0]}" ]]; then
+  previous="${verified[0]%/VERIFIED}"
+  revision="$(cat "${previous}/REVISION")"
+  echo "to go back to the last verified version (${revision}), run:" >&2
+  echo "  sudo ln -sfn ${previous} ${dest}/.venv && sudo systemctl restart switch2-controller-api" >&2
+fi
 exit 1

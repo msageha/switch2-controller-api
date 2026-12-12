@@ -13,10 +13,10 @@ from collections import deque
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
-from typing import Any, NamedTuple
+from typing import Any, Literal, NamedTuple
 
 import dbus.exceptions
-from nuxbt import PRO_CONTROLLER, Nuxbt
+from nuxbt import PRO_CONTROLLER
 from pydantic import BaseModel, Field, ValidationError
 
 from switch2_controller_api import systemd
@@ -30,6 +30,7 @@ from switch2_controller_api.errors import (
 from switch2_controller_api.macro import CYCLES_PER_SECOND, Macro, release_macro
 from switch2_controller_api.nuxbt_patches import (
     CLEAR_INPUT,
+    Nuxbt,
     connection_number,
     finished_input,
     input_for_connection,
@@ -47,8 +48,6 @@ _RECONNECTING_TIMEOUT = 90.0
 # 実行を待つ入力がこの秒数分を超えている間は、新しい入力を受け付けない。nuxbt は受け取った入力を上限なく溜めるので、
 # 実行より速く送り続けると、入力が遅れ続け、controller の process の memory が増え続ける。1 つの入力はこの秒数より長くてよい
 MAX_PENDING_INPUT_SECONDS = 60.0
-# 再接続の対象と mode を残す file の名前 (state_directory の下)
-_SAVED_TARGET_FILE = "reconnect-target.json"
 
 
 class _PendingInput(NamedTuple):
@@ -60,11 +59,13 @@ class _PendingInput(NamedTuple):
 class ConnectionState(StrEnum):
     """Switch との接続の状態。
 
-    - disconnected: controller が無い (再接続の対象が無い、mode が stopped、作るのに失敗した後)
-    - initializing: controller を作っている。作り終えるまで、controller を使う要求 (/api/status を含む) は待たされる
-    - connecting: Switch からの接続 (ペアリング・再接続) を待ち受けている。接続してきた Switch との初期化の間も含む
+    - disconnected: controller が無い (再接続の対象が無い、mode が stopped、作るのに失敗した後、起動の直後の最初の確認の前)
+    - initializing: controller を作っている。作り終えるまで controller を使う要求 (/api/status を含む) は待たされるので、
+      応答には現れない
+    - connecting: Switch からの接続 (ペアリング・再接続) を待ち受けている。接続してきた Switch との初期化の間と、
+      mode が reconnect の待ち受けに対象と別の Switch が接続してから切るまでも含む
     - reconnecting: こちらから Switch へ接続している
-    - connected: Switch に接続していて、入力を受け付ける
+    - connected: 再接続の対象の Switch に接続していて、入力を受け付ける
     - crashed: controller の process が終わった。mode が pairing か、再接続の対象があれば、RETRY_INTERVAL 秒以内に作り直す
     """
 
@@ -80,11 +81,12 @@ class ConnectionMode(StrEnum):
     """API が保とうとする接続。
 
     - reconnect: 再接続の対象があれば、その Switch との接続を保つ (切れたら、待ち受けるか、こちらから再接続する)。
-      対象が無ければ何もしない
+      待ち受けに対象と別の Switch が接続したら、入力を送らずに切る。対象が無ければ何もしない
     - pairing: ペアリングを待ち受ける (/api/pair の後)。接続した Switch を再接続の対象にして reconnect に戻る
     - stopped: 接続しない (/api/disconnect の後)。/api/reconnect か /api/pair を送るまで続く
 
-    mode は、API が起動し直しても続く。
+    reconnect と stopped は、API が起動し直しても続く。pairing の途中で起動し直すと、ペアリングを始める前の対象を残して
+    stopped になる。
     """
 
     RECONNECT = "reconnect"
@@ -109,47 +111,104 @@ class _SavedTarget(BaseModel):
     switch_address: str | None = Field(
         pattern=BLUETOOTH_ADDRESS_PATTERN, description="再接続の対象の Switch"
     )
-    mode: ConnectionMode
+    mode: Literal[ConnectionMode.RECONNECT, ConnectionMode.STOPPED] = Field(
+        description="起動したときの mode。pairing は残さない"
+    )
 
 
-def _load_saved_target(directory: Path) -> _SavedTarget | None:
-    """``directory`` に残した再接続の対象。残していなければ None。
+class _SavedTargetFile:
+    """再接続の対象と mode を残す file。内容が変わったときだけ書き、書けなかった内容は次に save を呼んだときに書き直す。"""
 
-    :raises ValueError: 残した file を読めない
-    """
-    path = directory / _SAVED_TARGET_FILE
-    try:
-        return _SavedTarget.model_validate_json(path.read_bytes())
-    except FileNotFoundError:
-        return None
-    except (OSError, ValidationError) as e:
-        raise ValueError(f"cannot read the saved reconnect target {path}: {e}") from e
+    def __init__(self, directory: Path) -> None:
+        self._path = directory / "reconnect-target.json"
+        # file の内容。分からなければ None
+        self._saved: _SavedTarget | None = None
+        # 最後に書けなかった内容。同じ内容で失敗し続ける間、ログを 1 回だけ出す
+        self._unsaved: _SavedTarget | None = None
+
+    def load(self) -> _SavedTarget | None:
+        """残した内容。file が無ければ None。
+
+        :raises ValueError: file を読めない
+        """
+        try:
+            self._saved = _SavedTarget.model_validate_json(self._path.read_bytes())
+        except FileNotFoundError:
+            return None
+        except (OSError, ValidationError) as e:
+            raise ValueError(
+                f"cannot read the saved reconnect target {self._path}: {e}"
+            ) from e
+        return self._saved
+
+    def save(self, target: _SavedTarget) -> None:
+        """``target`` を、残した内容と違えば書く。書けなくても例外にしない (書けないまま起動し直すと、前に残した内容に戻る)。"""
+        if target == self._saved:
+            return
+        # 書きかけの file を残さないよう、同じ directory に書いてから置き換える。電源が切れても、長さ 0 の file (読めない
+        # file があると API は起動しない) や前の内容が残らないよう、置き換える前に file を、置き換えた後に directory を
+        # fsync する。置き換えは失敗すると何も変えないので、失敗した後も file は前の内容のまま
+        temporary = self._path.with_name(f".{self._path.name}.tmp")
+        try:
+            with temporary.open("w", encoding="utf-8") as file:
+                file.write(target.model_dump_json())
+                file.flush()
+                os.fsync(file.fileno())
+            temporary.replace(self._path)
+        except OSError:
+            if target != self._unsaved:
+                logger.exception("cannot save the reconnect target to %s", self._path)
+                self._unsaved = target
+            return
+        self._saved = target
+        if self._unsaved is not None:
+            logger.info("saved the reconnect target to %s", self._path)
+            self._unsaved = None
+        try:
+            directory = os.open(self._path.parent, os.O_RDONLY)
+            try:
+                os.fsync(directory)
+            finally:
+                os.close(directory)
+        except OSError:
+            # file は置き換わっているので書き直さない。電源が切れると前の内容に戻りうる
+            logger.exception("cannot sync the directory of %s", self._path)
 
 
 def _crash_reason(details: dict[str, Any]) -> str:
-    """終わった controller の process が残した理由 (``Controller._details`` の写しから)。"""
+    """終わった controller の process が残した理由 (``Controller._refresh_from_controller`` の写しから)。"""
     return details["errors"] or "controller process exited"
 
 
-def _connection_state(details: dict[str, Any] | None) -> ConnectionState:
-    """controller の nuxbt の state の写し (``Controller._details``) から決めた接続の状態。"""
+def _connected_to_other_switch(details: dict[str, Any], target: str | None) -> bool:
+    """再接続の対象と別の Switch が接続しているか。待ち受けにはどの Switch も接続できる。"""
+    return details["state"] == "connected" and details["last_connection"] != target
+
+
+def _connection_state(
+    details: dict[str, Any] | None, target: str | None
+) -> ConnectionState:
+    """controller の nuxbt の state の写し (``Controller._refresh_from_controller``) と再接続の対象から決めた接続の状態。"""
     if details is None:
         return ConnectionState.DISCONNECTED
     state = ConnectionState(details["state"])
     if state is not ConnectionState.CRASHED and process_exited(details):
         return ConnectionState.CRASHED
+    # 対象と別の Switch は入力を送る相手ではないので、対象の接続を待っている状態とする (watcher が切る)
+    if _connected_to_other_switch(details, target):
+        return ConnectionState.CONNECTING
     return state
 
 
 class Controller:
     """Switch 2 に 1 台の Pro Controller として接続し、接続が切れたら再接続を待つ。
 
-    再接続の対象は、設定・``reconnect`` で渡した address か、最後に接続した Switch の address。
+    再接続の対象は、ペアリングで接続した Switch か、``reconnect`` で渡した address。
     対象の link key を BlueZ が保存している (Bonded) ときは、こちらから一定の間隔で再接続を試す。
     保存していないとき (Switch 2 はペアリングで No Bonding を指定するので、BlueZ は保存しない) は、こちらから接続しても認証できないので、
     待ち受けを続けて本体からの再接続・再ペアリングを待つ。
-    ``state_directory`` を渡すと、再接続の対象と mode をそこに残し、次に作ったときに使う。
-    ``switch_address`` を渡すと、残した対象より優先する。
+    ``state_directory`` を渡すと、再接続の対象と mode をそこに残し、次に作ったときに使う。``switch_address`` は、
+    残した対象が無いとき (最初の起動等) の対象にする。
 
     :raises ValueError: ``state_directory`` に残した file を読めない
     :raises RuntimeError: ペアリングを承認する nuxbt の agent を BlueZ に登録できない (bluetoothd が応答しない等)
@@ -162,10 +221,11 @@ class Controller:
         retry_interval: float,
         state_directory: Path | None,
     ) -> None:
-        # 読めない file で失敗するときは、nuxbt の process を作る前に失敗させる
-        saved = (
-            _load_saved_target(state_directory) if state_directory is not None else None
+        self._target_file = (
+            _SavedTargetFile(state_directory) if state_directory is not None else None
         )
+        # 読めない file で失敗するときは、nuxbt の process を作る前に失敗させる
+        saved = self._target_file.load() if self._target_file is not None else None
         # nuxbt が fork する子プロセスは、呼び出し元 (uvicorn) の Python の signal handler を引き継ぎ、
         # SIGTERM を受けても終了しなくなる。fork の間だけ既定の動作に戻し、子プロセスを SIGTERM で終わらせる。
         handlers = {
@@ -182,14 +242,12 @@ class Controller:
         self._nx.wait_for_agent()
         self._lock = threading.Lock()
         self._index: int | None = None
-        self._state_directory = state_directory
-        # file の内容 (分からなければ None) と、最後に残せなかった内容。file の内容と違うときだけ書く
-        self._saved = saved
-        self._unsaved: _SavedTarget | None = None
+        address = (
+            saved.switch_address if saved is not None else None
+        ) or switch_address
         # address は大文字で持つ (nuxbt が記録する接続先と比べるため)
-        address = switch_address or (saved.switch_address if saved else None)
         self._switch_address = address.upper() if address else None
-        self._mode = saved.mode if saved is not None else ConnectionMode.RECONNECT
+        self._mode = ConnectionMode.RECONNECT if saved is None else saved.mode
         self._retry_interval = retry_interval
         self._next_retry = 0.0
         self._error: str | None = None
@@ -212,8 +270,7 @@ class Controller:
     def close(self) -> None:
         self._stopped.set()
         with self._lock:
-            # watcher がまだ見ていない接続を失わないよう、今の controller に接続した Switch を対象にして残してから外す
-            self._adopt_connected_switch(self._details())
+            self._refresh_from_controller()
             self._save_target()
             self._detach()
 
@@ -226,8 +283,7 @@ class Controller:
         :raises AdapterUnavailableError: Bluetooth のアダプタを使えない
         """
         with self._lock:
-            # watcher がまだ見ていない接続を失わないよう、今の controller に接続した Switch を先に対象にする
-            self._adopt_connected_switch(self._details())
+            self._refresh_from_controller()
             self._mode = ConnectionMode.PAIRING
             self._save_target()
             self._attach(reconnect_address=None)
@@ -243,8 +299,7 @@ class Controller:
         :raises AdapterUnavailableError: Bluetooth のアダプタを使えない
         """
         with self._lock:
-            details = self._details()
-            self._adopt_connected_switch(details)
+            self._refresh_from_controller()
             address = switch_address or self._switch_address
             if address is None:
                 raise NotConnectedError(
@@ -253,10 +308,8 @@ class Controller:
             address = address.upper()
             bonded = is_bonded(address)
             # is_bonded が bluetoothd の応答を待つ間に接続を終えた Switch も切らないよう、待った後の状態で決める
-            if (
-                not bonded
-                and _connection_state(self._details()) is ConnectionState.CONNECTED
-            ):
+            _, state = self._refresh_from_controller()
+            if not bonded and state is ConnectionState.CONNECTED:
                 raise AlreadyConnectedError(
                     f"connected to a Switch, and {address} has no stored link key: reconnecting would drop the "
                     "connection until the Switch connects again; send /api/disconnect first"
@@ -269,7 +322,7 @@ class Controller:
     def disconnect(self) -> None:
         """接続を切り、/api/reconnect か /api/pair を送るまで接続しない。再接続の対象は残す。"""
         with self._lock:
-            self._adopt_connected_switch(self._details())
+            self._refresh_from_controller()
             self._mode = ConnectionMode.STOPPED
             self._save_target()
             self._detach()
@@ -277,9 +330,9 @@ class Controller:
     def clear_input(self) -> None:
         """実行中と待ち行列の入力を捨て、押している入力を離す。Switch に接続していなければ何もしない。"""
         with self._lock:
-            details = self._details()
+            details, state = self._refresh_from_controller()
             # 積んだ入力は切断のときに捨てているので、接続していなければ捨てるものが無い
-            if _connection_state(details) is ConnectionState.CONNECTED:
+            if state is ConnectionState.CONNECTED:
                 macro_id = self._nx.macro(
                     self._index, input_for_connection(details, CLEAR_INPUT), block=False
                 )
@@ -292,8 +345,7 @@ class Controller:
 
     def status(self) -> Status:
         with self._lock:
-            details = self._details()
-            state = _connection_state(details)
+            details, state = self._refresh_from_controller()
             # player 番号は接続している間にしか書かないので、切断の後も前の接続の番号が state に残る
             player = (
                 details.get("player_number")
@@ -309,12 +361,7 @@ class Controller:
             adapter_path = details["adapter_path"] if details is not None else None
             mode = self._mode
             switch_address = self._switch_address
-            # 作る途中や watcher の周期の間に終わった controller の理由も返す
-            error = (
-                _crash_reason(details)
-                if state is ConnectionState.CRASHED
-                else self._error
-            )
+            error = self._error
         # bluetoothd が応答しないと D-Bus の呼び出しは数秒待つので、その間 watcher と入力を止めないよう
         # lock の外で読む
         return Status(
@@ -330,12 +377,11 @@ class Controller:
     def send_macro(self, macro: Macro) -> str:
         """macro を入力の列に積み、完了を待たずに macro の ID を返す。
 
-        :raises NotConnectedError: Switch に接続していない
+        :raises NotConnectedError: 再接続の対象の Switch に接続していない
         :raises InputBacklogError: 実行を待つ入力が多すぎる
         """
         with self._lock:
-            details = self._details()
-            state = _connection_state(details)
+            details, state = self._refresh_from_controller()
             if state is not ConnectionState.CONNECTED:
                 raise NotConnectedError(f"controller is {state}")
             now = time.monotonic()
@@ -379,16 +425,33 @@ class Controller:
         pending_cycles = sum(entry.cycles for entry in self._pending_inputs) - elapsed
         return pending_cycles / CYCLES_PER_SECOND
 
-    def _details(self) -> dict[str, Any] | None:
-        """今の controller の nuxbt の state の写し。controller が無ければ None。
+    def _refresh_from_controller(self) -> tuple[dict[str, Any] | None, ConnectionState]:
+        """今の controller の nuxbt の state の写しと接続の状態を返し、接続の結果を再接続の対象・mode・error に写す。
 
-        状態・接続の番号・pid は、別々に読むと間に切断と再接続が挟まりうるので、1 回で読んだ写しから決める。
+        状態・接続先・接続の番号・pid は、別々に読むと間に切断と再接続が挟まりうるので、1 回で読んだ写しから決める。
+        lock を持つどの入口もこれで読むので、watcher の周期を待たずに、応答と入力の判断が同じ写しにそろう。controller を
+        外す・作り直す前にも呼び、ペアリングで接続した Switch を失わない。
         """
-        return self._nx.state[self._index].copy() if self._index is not None else None
+        if self._index is None:
+            return None, ConnectionState.DISCONNECTED
+        details = self._nx.state[self._index].copy()
+        peer = details["last_connection"]
+        # ペアリングの待ち受けは作るたびに新しい controller なので、接続先が記録されていれば、この待ち受けに接続した Switch。
+        # 接続した直後に切断されても対象を覚えるよう、connected を見たときに限らない
+        if self._mode is ConnectionMode.PAIRING and peer:
+            logger.info("paired with %s; reconnecting to it from now on", peer)
+            self._switch_address = peer
+            self._mode = ConnectionMode.RECONNECT
+        state = _connection_state(details, self._switch_address)
+        # 失敗の理由は、作り直した後も接続するまで残す
+        if state is ConnectionState.CONNECTED:
+            self._error = None
+        elif state is ConnectionState.CRASHED:
+            self._error = _crash_reason(details)
+        return details, state
 
     def _attach(self, *, reconnect_address: str | None) -> None:
         self._detach()
-        self._next_retry = time.monotonic() + self._retry_interval
         try:
             self._index = self._nx.create_controller(
                 PRO_CONTROLLER, reconnect_address=reconnect_address
@@ -396,6 +459,10 @@ class Controller:
         except (ValueError, dbus.exceptions.DBusException) as e:
             self._error = f"bluetooth adapter unavailable: {e}"
             raise AdapterUnavailableError(self._error) from e
+        finally:
+            # 次に作り直すのは、作り終えてから RETRY_INTERVAL の後。作成に長くかかっても (bluetoothd が応答しない等)、
+            # 作り直しの間に要求が lock を取れる時間を残す
+            self._next_retry = time.monotonic() + self._retry_interval
 
     def _detach(self) -> None:
         if self._index is None:
@@ -403,54 +470,19 @@ class Controller:
         self._nx.remove_controller(self._index)
         self._index = None
 
-    def _adopt_connected_switch(self, details: dict[str, Any] | None) -> None:
-        """controller に接続した Switch (nuxbt が記録した接続先) を再接続の対象にし、mode を reconnect にする。
-
-        ペアリングで接続した Switch のほか、待ち受けには対象と別の Switch も接続しうる。ペアリングした直後に
-        切断されても対象を覚えるよう、connected を見たときに限らず、記録した接続先を取る。
-        """
-        peer = details["last_connection"] if details is not None else None
-        if peer and (
-            peer != self._switch_address or self._mode is ConnectionMode.PAIRING
-        ):
-            logger.info("connected to %s; reconnecting to it from now on", peer)
-            self._switch_address = peer
-            self._mode = ConnectionMode.RECONNECT
-
     def _save_target(self) -> None:
-        """再接続の対象と mode を、残した内容と違えば state_directory に残す。
-
-        残せなくても動作は続け、次に呼ばれたときに書き直す (同じ内容で失敗し続ける間、ログは 1 回だけ出す)。
-        残せないまま API が起動し直すと、前に残した内容に戻る。
-        """
-        target = _SavedTarget(switch_address=self._switch_address, mode=self._mode)
-        if self._state_directory is None or target == self._saved:
+        if self._target_file is None:
             return
-        path = self._state_directory / _SAVED_TARGET_FILE
-        # 書きかけの file を残さないよう、同じ directory に書いてから置き換える。電源が切れても、長さ 0 の file (読めない
-        # file があると API は起動しない) や前の内容が残らないよう、置き換える前に file を、置き換えた後に directory を
-        # fsync する
-        temporary = path.with_name(f".{path.name}.tmp")
-        try:
-            with temporary.open("w", encoding="utf-8") as file:
-                file.write(target.model_dump_json())
-                file.flush()
-                os.fsync(file.fileno())
-            temporary.replace(path)
-            directory = os.open(self._state_directory, os.O_RDONLY)
-            try:
-                os.fsync(directory)
-            finally:
-                os.close(directory)
-        except OSError:
-            # 置き換えた後にも失敗しうるので、file の内容は分からない。次は内容によらず書く
-            self._saved = None
-            if target != self._unsaved:
-                logger.exception("cannot save the reconnect target to %s", path)
-                self._unsaved = target
-            return
-        self._saved = target
-        self._unsaved = None
+        # pairing は stopped として残す。起動し直した後まで、接続した Switch を対象にする待ち受けを開かず、ペアリングを
+        # 始める前の対象への入力も始めない
+        mode = (
+            ConnectionMode.STOPPED
+            if self._mode is ConnectionMode.PAIRING
+            else self._mode
+        )
+        self._target_file.save(
+            _SavedTarget(switch_address=self._switch_address, mode=mode)
+        )
 
     def _watch(self) -> None:
         while not self._stopped.wait(1):
@@ -461,8 +493,9 @@ class Controller:
                     if self._stopped.is_set():
                         return
                     self._tick()
-            except AdapterUnavailableError:
-                logger.exception("cannot create the controller")
+            except AdapterUnavailableError as e:
+                # 次に試すのは RETRY_INTERVAL の後
+                logger.warning("cannot connect to the Switch: %s", e)
             except Exception:
                 # 想定外の例外の後は nuxbt の process や共有の state が壊れていて、自動の再接続を続けられない。
                 # 非 0 で終了し、systemd に API ごと起動し直させる (unit の Restart=on-failure)。
@@ -480,41 +513,37 @@ class Controller:
                 logger.exception("cannot notify systemd")
 
     def _tick(self) -> None:
-        command_manager_alive = self._nx.controllers.is_alive()
-        agent_alive = self._nx.agent_process.is_alive()
-        # 共有の state を持つ Manager の process は、controller が無い間は呼ばないので、終わっても呼び出しの失敗では
-        # 知れない。生死を見る公開の method は無いので、multiprocessing の Manager が持つ process を見る
-        state_manager_alive = self._nx.manager._process.is_alive()
-        if not (command_manager_alive and agent_alive and state_manager_alive):
-            raise RuntimeError(
-                f"a nuxbt process exited (command manager alive: {command_manager_alive}, "
-                f"agent alive: {agent_alive}, state manager alive: {state_manager_alive})"
-            )
-        details = self._details()
-        state = _connection_state(details)
+        if exited := self._nx.exited_processes():
+            raise RuntimeError(f"nuxbt processes exited: {', '.join(exited)}")
+        details, state = self._refresh_from_controller()
         now = time.monotonic()
         # 作り直した controller は、前の controller と同じ状態でも、作り直した後から時間を数える
         changed = (self._index, state) != self._observed
         if changed:
             self._observed = (self._index, state)
             self._observed_since = now
-        self._adopt_connected_switch(details)
-        # file には今の対象と mode を写す。SWITCH_ADDRESS から決めた対象も残し、SWITCH_ADDRESS を外して起動し直したときに使う
+        # file には今の対象と mode を写す (ペアリングで接続した Switch と、最初の起動で SWITCH_ADDRESS から決めた対象を含む)
         self._save_target()
         if state is ConnectionState.CONNECTED:
-            # 失敗の理由は、作り直した後も接続するまで残す (作り直しは失敗を見た tick の中で起きうる)
-            self._error = None
             return
-        if state is ConnectionState.CRASHED:
-            self._error = _crash_reason(details)
-            if changed:
-                logger.error("controller %d stopped: %s", self._index, self._error)
+        if state is ConnectionState.CRASHED and changed:
+            logger.error("controller %d stopped: %s", self._index, self._error)
+        if state is ConnectionState.CONNECTING and _connected_to_other_switch(
+            details, self._switch_address
+        ):
+            # 待ち受けを塞がないよう、RETRY_INTERVAL を待たずに切る
+            logger.warning(
+                "%s connected instead of %s; disconnecting it",
+                details["last_connection"],
+                self._switch_address,
+            )
+            bonded = is_bonded(self._switch_address)
+            self._attach(reconnect_address=self._switch_address if bonded else None)
+            return
         if self._mode is ConnectionMode.STOPPED or now < self._next_retry:
             return
         if self._mode is ConnectionMode.PAIRING:
-            # 待ち受けが落ちたか、作れなかったときは作り直す
             if state is not ConnectionState.CONNECTING:
-                self._next_retry = now + self._retry_interval
                 logger.info("waiting for a Switch to pair")
                 self._attach(reconnect_address=None)
             return

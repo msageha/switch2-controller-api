@@ -32,7 +32,7 @@ run = [
 
 [tasks.check-runtime]
 description = """
-本番と同じ手順 (deploy/stage.sh と deploy/build-venv.sh) で依存を入れ、API のモジュールを import し、テスト (tests/) を実行する (CI の verify job と同じ)。
+本番と同じ手順 (deploy/stage.sh と deploy/build-venv.sh) で依存を入れ、API のモジュールを import し、テスト (tests/) を実行する (CI の verify job と同じ)。引数は pytest に渡す。
 
 Debian 13 で root として実行する (apt で build 用のパッケージを入れる)。
 """
@@ -50,7 +50,7 @@ bash "${work}/stage/deploy/build-venv.sh" "${work}/stage" "${work}/.venv"
 uv export --quiet --locked --only-group test --no-emit-project --emit-index-url --format requirements-txt --output-file "${work}/test-requirements.txt"
 # pip の版は uv.lock で固定するので、新しい版の問い合わせと案内を出させない
 "${work}/.venv/bin/pip" install --quiet --disable-pip-version-check --require-hashes -r "${work}/test-requirements.txt"
-"${work}/.venv/bin/python" -m pytest
+"${work}/.venv/bin/python" -m pytest "$@"
 '''
 
 [tasks.pre-commit]
@@ -68,7 +68,7 @@ description = """
 DEPLOY_HOST (ssh の接続先) に API を入れて起動し直し、要求に応えるまで確かめる。
 
 接続先は Debian 13 で、Bluetooth のアダプタを持ち、ssh のユーザーがパスワードなしで sudo を使えること。
-送るのは git で追跡している file (未 commit の変更を含む) で、送った revision と中身の tree の hash を接続先の /opt/switch2-controller-api/REVISION に残す。
+送るのは git で追跡している file (未 commit の変更を含む) で、送った revision と中身の tree の hash を接続先の /opt/switch2-controller-api/.venv/REVISION に残す。
 """
 run = '''
 #!/usr/bin/env bash
@@ -78,13 +78,14 @@ work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 # 未追跡の file (手元の設定や秘密の値) を本番に入れないよう、追跡している file だけを未 commit の変更ごと取り出す。
 # git stash create は、ref・index・作業ツリーに触れずに未 commit の変更の commit を作る (変更が無ければ何も出さない)
-tree="$(git stash create)"
+snapshot="$(git stash create)"
 mkdir "$work/source"
-git archive "${tree:-HEAD}" | tar -x -C "$work/source"
+git archive "${snapshot:-HEAD}" | tar -x -C "$work/source"
 bash "$work/source/deploy/stage.sh" "$work/stage"
-# --dirty は未 commit の変更の有無しか表さないので、送った中身を見分けられるよう tree の hash も残す
-described="$(git describe --always --dirty)"
-tree_hash="$(git rev-parse --short "${tree:-HEAD}^{tree}")"
+# -dirty は送った中身に未 commit の変更があったか (取り出した後の作業ツリーではなく)。変更の中身を見分けられるよう、
+# 送った tree の hash も残す
+described="$(git describe --always HEAD)${snapshot:+-dirty}"
+tree_hash="$(git rev-parse --short "${snapshot:-HEAD}^{tree}")"
 echo "$described (tree $tree_hash)" > "$work/stage/REVISION"
 echo "deploying $(cat "$work/stage/REVISION") to $DEPLOY_HOST"
 # 接続先のほかの user が中身を差し替えられないよう、ssh の user だけが書ける一時ディレクトリに置く

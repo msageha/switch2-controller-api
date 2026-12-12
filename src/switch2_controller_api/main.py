@@ -109,8 +109,11 @@ def _host_name(host: str) -> str | None:
     except ValueError:
         # 閉じていない IPv6 の括弧、数字でない・範囲外の port など
         return None
+    # Host は host と port だけを書く (RFC 9110 7.2)。userinfo・path・query・fragment を含む値は読めない Host とする
+    if authority.netloc != host or "@" in host:
+        return None
     # 末尾の dot は、同じ名前を DNS の完全な名前 (FQDN) で書いたもの
-    return hostname.removesuffix(".") if hostname else None
+    return (hostname or "").removesuffix(".") or None
 
 
 def _is_allowed_host_name(name: str) -> bool:

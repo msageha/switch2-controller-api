@@ -5,7 +5,8 @@ After=bluetooth.service network-online.target
 Wants=network-online.target
 
 [Service]
-# API は起動を終えると READY=1 を送る。起動の途中で終わる (設定の誤り等) と、systemctl start・restart が失敗する
+# API は起動を終えると READY=1 を送る。起動の途中で終わる (設定の誤り等) と、systemctl start・restart が失敗する。
+# READY=1 は uvicorn が port を listen する前に送るので、listen の失敗 (port の衝突等) は start が成功した後に分かる
 Type=notify
 User=switch2-controller
 WorkingDirectory=/opt/switch2-controller-api
@@ -24,7 +25,8 @@ Restart=on-failure
 RestartSec=3
 # API の接続を見張る thread が 1 秒ごとに WATCHDOG=1 を送る。nuxbt の呼び出しや lock の待ちで止まって届かなくなると、
 # systemd が SIGABRT で止め、Restart=on-failure で起動し直す。controller の作り直しより長くする。作り直しは、古い process の
-# 終了を最大 5 秒待ち、作る途中で bluetoothd が応答しなくなると、nuxbt の D-Bus の呼び出しの timeout で最大 50 秒止まる。
+# 終了を最大 5 秒待ち、作る途中で bluetoothd が応答しなくなると、nuxbt の D-Bus の呼び出しの timeout で約 50 秒止まるので、
+# 合わせると 60 秒に近づく。超えたときも systemd が起動し直す。
 WatchdogSec=60
 # watchdog の SIGABRT で止めたときに、止まった箇所として全 thread の traceback を journal に残す
 Environment=PYTHONFAULTHANDLER=1

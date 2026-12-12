@@ -11,7 +11,7 @@ flowchart LR
 ```
 
 > [!WARNING]
-> 認証はありません。LAN 内の誰でも Switch 2 を操作できる前提で運用してください。ブラウザで開いた外部のサイトのページからの操作 (CSRF・DNS rebinding) は断ります (「デプロイ」)。Bluetooth でも、待ち受けている間 (`state` が `connecting`) は、電波の届く範囲の機器がペアリング (自動で承認します) して接続でき、接続した機器が再接続の対象になります。
+> 認証はありません。LAN 内の誰でも Switch 2 を操作できる前提で運用してください。ブラウザで開いた外部のサイトのページからの操作 (CSRF・DNS rebinding) は断ります (「デプロイ」)。Bluetooth では、アダプタは一度待ち受けると API を止めた後も見つけられる状態のまま残り、API が動いている間は電波の届く範囲の機器がペアリングできます (自動で承認します)。ペアリングの待ち受け (`mode` が `pairing`) には最初に接続した Switch が再接続の対象になるので、`/api/pair` の後は対象の Switch で操作を終えるか、`/api/disconnect` で待ち受けを止めます。
 
 ## 動かす環境
 
@@ -27,15 +27,15 @@ flowchart LR
 DEPLOY_HOST=<user>@<host> mise run deploy
 ```
 
-送るのは git で追跡している file で、未 commit の変更も含みます。新しく作った file は `git add` してから実行します。送った revision (`git describe --always --dirty`) と、送った中身の tree の hash (未 commit の変更の中身も見分けられる) は、接続先の `/opt/switch2-controller-api/REVISION` に残ります。
+送るのは git で追跡している file で、未 commit の変更も含みます。新しく作った file は `git add` してから実行します。送った revision (`git describe --always`、未 commit の変更があれば `-dirty` を付ける) と、送った中身の tree の hash (未 commit の変更の中身も見分けられる) は、接続先の `/opt/switch2-controller-api/.venv/REVISION` に残ります。
 
 `deploy/install.sh` が接続先で次を行います。
 
 - BlueZ と、依存の build に要るパッケージを apt で入れる
 - `uv.lock` で固定した依存の venv を `/opt/switch2-controller-api/venvs/` の下に新しく作る。依存は `pyproject.toml` の index (`https://pypi.flatt.tech/simple/`) から取得する
-- 新しい版が今の設定 (`/etc/switch2-controller-api.env`) を受け付けることを確かめてから、API を止めて `/opt/switch2-controller-api/.venv` (symlink) をその venv に向け直す。ここまでに失敗すると、稼働中の API はそのまま動く
+- 新しい版を import でき、今の設定 (`/etc/switch2-controller-api.env`) を受け付けることを確かめてから、API を止めて `/opt/switch2-controller-api/.venv` (symlink) をその venv に向け直す。ここまでに失敗すると、稼働中の API はそのまま動き、新しい venv は消す
 - bluetoothd を plugin なしで起動する drop-in (`deploy/bluetooth-override.conf` を `/etc/systemd/system/bluetooth.service.d/switch2-controller-api.conf` に置く) と、API の systemd unit (`deploy/switch2-controller-api.service`) を入れて起動する
-- API が `/api/health` に応え、起動し直さずに動き続けることを確かめ、前の venv を消す。確かめられなければ、unit の状態と journal を出して失敗する (前の venv は `venvs/` に残る)
+- API が `/api/health` に応え、起動し直さずに動き続けることを確かめ、前の venv を消す。確かめられなければ、unit の状態と journal を出して失敗する。前の venv は `venvs/` に残り、最後に確かめた版に戻す command (`.venv` を向け直して restart する) も出す。unit と drop-in は新しい版のまま残る
 
 API は `http://<host>:8000` で待ち受けます。Swagger UI は `/docs` です。
 
@@ -55,11 +55,11 @@ API は bluetoothd の起動 (bluez の更新による起動し直しを含む) 
 
 `/etc/switch2-controller-api.env` に環境変数で書き、`sudo systemctl restart switch2-controller-api` で反映します。値に誤りがあると API は起動せず、restart が失敗します。理由は `journalctl -u switch2-controller-api` に出ます。
 
-| 変数             | 既定値 | 説明                                                                                                                                                                                                     |
-| ---------------- | ------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `SWITCH_ADDRESS` | (なし) | 起動時と切断の後に再接続する Switch の Bluetooth アドレス。省略すると、前に使っていた再接続の対象 (最後に接続した Switch 等) を使う (「接続」)。設定すると、API が起動するたびにこの Switch を対象にする |
-| `RETRY_INTERVAL` | `60`   | Switch に接続できないときに controller を作り直す間隔 (秒、10 以上)。link key のある Switch へはこちらから再接続し、無い Switch には待ち受けを作り直す (待ち受けている間は作り直さない)                  |
-| `ALLOWED_HOSTS`  | (なし) | IP アドレスと `localhost` のほかに受け付ける、API の URL のホスト名 (例: `switch2.local`)。カンマで区切り、port は付けない。ここに無い名前で接続すると `400`                                             |
+| 変数             | 既定値 | 説明                                                                                                                                                                                    |
+| ---------------- | ------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `SWITCH_ADDRESS` | (なし) | 再接続の対象を残していないとき (最初の起動等) に対象にする Switch の Bluetooth アドレス。対象を残した後は、`/api/pair` と `/api/reconnect` で替え、この設定は使わない (「接続」)        |
+| `RETRY_INTERVAL` | `60`   | Switch に接続できないときに controller を作り直す間隔 (秒、10 以上)。link key のある Switch へはこちらから再接続し、無い Switch には待ち受けを作り直す (待ち受けている間は作り直さない) |
+| `ALLOWED_HOSTS`  | (なし) | IP アドレスと `localhost` のほかに受け付ける、API の URL のホスト名 (例: `switch2.local`)。カンマで区切り、port は付けない。ここに無い名前で接続すると `400`                            |
 
 ## 使い方
 
@@ -69,18 +69,20 @@ API は bluetoothd の起動 (bluez の更新による起動し直しを含む) 
 2. Switch 2 で「コントローラー」→「持ちかた/順番を変える」を開く。
 3. `GET /api/status` の `state` が `connected` になったら、`POST /api/press` で `a` を 1 回だけ押し、画面が閉じるまで待つ。
 
-接続した Switch が再接続の対象 (`switch_address`) になります。
+最初に接続した Switch が再接続の対象 (`switch_address`) になります。ペアリングの途中で API が起動し直すと、前の対象を残して `mode` が `stopped` になるので、`/api/pair` を送り直します。
 
 ### 接続
 
-| 操作                                                                                                                                                                                                 | Endpoint               |
-| ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------- |
-| 接続状態 (`state`・保とうとする接続の `mode`・再接続の対象の `switch_address`・直近の `error`・player 番号の `player`・実行を待つ入力の秒数の `pending_input_seconds`・BlueZ から読んだ `bluetooth`) | `GET /api/status`      |
-| 今の接続を切ってペアリングを待つ (`mode` は `pairing`)。接続した Switch を再接続の対象にし、それまでは今の対象を残す                                                                                 | `POST /api/pair`       |
-| 再接続の対象の Switch へ接続し直す (`mode` は `reconnect`)。link key の無い Switch には待ち受けを作り直す (body と `switch_address` は省略可)。接続中に link key の無い Switch へ送ると `409`        | `POST /api/reconnect`  |
-| 切断し、`/api/reconnect` か `/api/pair` を送るまで接続しない (`mode` は `stopped`)。再接続の対象は残す                                                                                               | `POST /api/disconnect` |
+| 操作                                                                                                                                                                                                                           | Endpoint               |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------- |
+| 接続状態 (`state`・保とうとする接続の `mode`・再接続の対象の `switch_address` など。各 field の意味は `/docs`)                                                                                                                 | `GET /api/status`      |
+| 今の接続を切ってペアリングを待つ (`mode` は `pairing`)。最初に接続した Switch を再接続の対象にし、それまでは今の対象を残す                                                                                                     | `POST /api/pair`       |
+| 再接続の対象の Switch へ接続し直す (`mode` は `reconnect`)。`switch_address` を渡すと、その Switch を対象にする (body は省略可)。link key の無い Switch には待ち受けを作り直す。接続中に link key の無い Switch へ送ると `409` | `POST /api/reconnect`  |
+| 切断し、`/api/reconnect` か `/api/pair` を送るまで接続しない (`mode` は `stopped`)。再接続の対象は残す                                                                                                                         | `POST /api/disconnect` |
 
-再接続の対象は、最後に接続した Switch か、`/api/reconnect` で渡した address です。待ち受けに対象と別の Switch が接続したときも、その Switch に替わります。対象と `mode` は `/var/lib/switch2-controller-api/reconnect-target.json` に残し、API が起動し直しても (watchdog などによる自動の起動し直しを含む) 使います。ペアリングの待ち受け (`pairing`) と `/api/disconnect` で止めたこと (`stopped`) も、起動し直した後に続きます。`SWITCH_ADDRESS` を設定すると、起動時の対象はその Switch になります。この file を読めないと API は起動せず、journal にその path を出します。file を消すと、対象と `mode` を忘れて起動します (`mode` は `reconnect`)。書き込めないとき (disk の不具合等) は journal に理由を出し、書けるまで書き直します。書けないまま API が起動し直すと、前に残した内容に戻ります。
+再接続の対象が替わるのは、ペアリングの待ち受けに最初に接続したときと、`/api/reconnect` で address を渡したときだけです。`mode` が `reconnect` の待ち受けに対象と別の Switch が接続すると、入力を受け付けずに (`state` は `connecting` のまま) その Switch を切り、対象を待ち続けます。別の本体へ切り替えるときは `/api/pair` を使います。
+
+対象と `mode` は `/var/lib/switch2-controller-api/reconnect-target.json` に残し、API が起動し直しても (watchdog などによる自動の起動し直しを含む) 使います。`/api/disconnect` で止めたこと (`stopped`) も続きます。対象を残していないとき (最初の起動等) は、`SWITCH_ADDRESS` の Switch を対象にします。この file を読めないと API は起動せず、journal にその path を出します。file を消すと、対象と `mode` を忘れて起動します (`mode` は `reconnect`)。書き込めないとき (disk の不具合等) は journal に理由を出し、書けるまで書き直します。
 
 接続が切れると、nuxbt が同じ Switch へ 2 回まで再接続を試し (`state` は `reconnecting`)、失敗すると待ち受け (`connecting`) に移ります。その後の動きは、再接続の対象の link key を BlueZ が保存しているか (`/api/status` の `bluetooth.switch_bonded`) で変わります。
 
@@ -140,7 +142,7 @@ mise install  # mise.lock で固定した版のツールを入れ、git hook (pr
 
 main を checkout したままの `git commit` は hook が止めるので、作業はブランチで行います。commit 時の hook は整形 (dprint・ruff)・lint (ruff・shellcheck・jactionlint・zizmor・typos)・staged の差分の secret スキャン (gitleaks)・commit message の検査 (commitlint、Conventional Commits) を行います。CI (`.github/workflows/`) は PR ごとに同じ hook を全ファイルに実行し、x86_64 と arm64 の Debian 13 の container で本番と同じ手順による依存の build・import・テスト (`mise run check-runtime`)、全履歴の secret スキャン、PR タイトルの検査も行います。
 
-テスト (`tests/`) は、API に HTTP の要求を送って確かめます (uvicorn の `Server` で起動するものを含む)。Bluetooth の向こう側にあたる、nuxbt が起動する process (controller を管理する process、ペアリングを承認する agent、状態を共有する Manager、controller ごとの process) と、bluetoothd との D-Bus の接続 (`dbus.SystemBus`) は偽物に置き換えるので、Switch とアダプタは要りません。unit の起動コマンド (uvicorn の CLI) と、nuxbt の process の起動・agent の BlueZ への登録 (D-Bus と GLib の main loop) は、テストを通らず、deploy の最後の確認で確かめます。nuxbt が依存する dbus-python と PyGObject は Linux でしか build できないので、手元の検査は dev の依存 (ruff) だけで行い、テストは `mise run check-runtime` (CI と同じく Debian 13 で root) で実行します。
+テスト (`tests/`) は、API に HTTP の要求を送って確かめます (uvicorn の `Server` で起動するものを含む)。Bluetooth の向こう側にあたる、nuxbt が起動する process (controller を管理する process、ペアリングを承認する agent、状態を共有する Manager、controller ごとの process) と、bluetoothd との D-Bus の接続 (`dbus.SystemBus`) は偽物に置き換えるので、Switch とアダプタは要りません。HTTP から作れない controller の process の失敗と、設定の検証は、それぞれの入口 (`tests/test_controller_process.py`・`tests/test_settings.py`) から確かめます。unit の起動コマンド (uvicorn の CLI) と、nuxbt の process の起動・agent の BlueZ への登録 (D-Bus と GLib の main loop) は、テストを通らず、deploy の最後の確認で確かめます。nuxbt が依存する dbus-python と PyGObject は Linux でしか build できないので、手元の検査は dev の依存 (ruff) だけで行い、テストは `mise run check-runtime` (CI と同じく Debian 13 で root) で実行します。
 
 ### 依存の更新
 
@@ -168,7 +170,7 @@ minor / patch、`uv.lock` の再解決、CI の verify job が使う Debian の 
 
 - **Usage:** `check-runtime`
 
-本番と同じ手順 (deploy/stage.sh と deploy/build-venv.sh) で依存を入れ、API のモジュールを import し、テスト (tests/) を実行する (CI の verify job と同じ)。
+本番と同じ手順 (deploy/stage.sh と deploy/build-venv.sh) で依存を入れ、API のモジュールを import し、テスト (tests/) を実行する (CI の verify job と同じ)。引数は pytest に渡す。
 
 Debian 13 で root として実行する (apt で build 用のパッケージを入れる)。
 
@@ -179,7 +181,7 @@ Debian 13 で root として実行する (apt で build 用のパッケージを
 DEPLOY_HOST (ssh の接続先) に API を入れて起動し直し、要求に応えるまで確かめる。
 
 接続先は Debian 13 で、Bluetooth のアダプタを持ち、ssh のユーザーがパスワードなしで sudo を使えること。
-送るのは git で追跡している file (未 commit の変更を含む) で、送った revision と中身の tree の hash を接続先の /opt/switch2-controller-api/REVISION に残す。
+送るのは git で追跡している file (未 commit の変更を含む) で、送った revision と中身の tree の hash を接続先の /opt/switch2-controller-api/.venv/REVISION に残す。
 
 ## `docs`
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Debian 13 で root として実行し、deploy/stage.sh が作った一式から venv を作り直す。
+# Debian 13 で root として実行し、deploy/stage.sh が作った一式から、まだ無い path に venv を作る。
 # 本番 (deploy/install.sh) と CI (mise run check-runtime) が同じ手順で依存を入れるよう、両方がこれを使う。
 set -euo pipefail
 
@@ -21,7 +21,6 @@ PIP_INDEX_URL="$(sed -n 's/^--index-url //p' "${src}/requirements.txt")"
 : "${PIP_INDEX_URL:?requirements.txt has no --index-url line}"
 export PIP_INDEX_URL
 
-rm -rf "${venv}"
 # -I: current directory の module を読まない (root で実行する)
 python3 -I -m venv "${venv}"
 "${venv}/bin/pip" install --quiet --require-hashes -r "${src}/pip-requirements.txt"

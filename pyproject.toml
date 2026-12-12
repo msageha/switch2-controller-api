@@ -97,5 +97,6 @@ default = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-# 待ちが終わらない退行で止まったテストの、全 thread の stack を出す
+# 待ちが終わらない退行で止まったテストは、全 thread の stack を出して止める (CI の job の timeout まで待たない)
 faulthandler_timeout = 60
+faulthandler_exit_on_timeout = true
