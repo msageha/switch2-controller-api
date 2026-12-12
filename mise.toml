@@ -101,8 +101,9 @@ fi
 # 接続先の後片付けに失敗しても (接続が切れた等)、手元の一時ディレクトリは消し、deploy の終了コードを返す
 trap 'status=$?; rm -rf "$work"; ssh "$DEPLOY_HOST" "rm -rf $remote_dir" || echo "warning: could not remove $remote_dir on $DEPLOY_HOST" >&2; exit "$status"' EXIT
 scp -rq "$work/stage" "$DEPLOY_HOST:$remote_dir"
-# ssh に tty が無いので、パスワードを求める sudo は入力を待たずに失敗させる (-n)
-ssh "$DEPLOY_HOST" "sudo -n bash $remote_dir/stage/deploy/install.sh $remote_dir/stage"
+# tty を割り当てない (-T)。割り当てると、手元の deploy が中断したときに接続先が SIGHUP で途中 (API を止めた後を含む) で
+# 終わる。tty が無いので、パスワードを求める sudo は入力を待たずに失敗させる (-n)
+ssh -T "$DEPLOY_HOST" "sudo -n bash $remote_dir/stage/deploy/install.sh $remote_dir/stage"
 '''
 
 [tasks.template-diff]

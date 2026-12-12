@@ -37,6 +37,9 @@ install -m 0644 "${src}/REVISION" "${venv}/REVISION"
 systemd-run --quiet --wait --pipe --collect \
   --property=User=switch2-controller --property=EnvironmentFile=-/etc/switch2-controller-api.env \
   "${venv}/bin/python" -I -c 'import switch2_controller_api.main'
+# ここから接続先の unit と API を変える。手元の deploy が中断して出力を読む側がいなければ、この出力で SIGPIPE になって
+# 終わり (EXIT の trap が新しい venv を消す)、何も変えない
+echo "switching switch2-controller-api to ${venv##*/}" >&2
 
 install -D -m 0644 "${src}/deploy/bluetooth-override.conf" /etc/systemd/system/bluetooth.service.d/switch2-controller-api.conf
 install -m 0644 "${src}/deploy/switch2-controller-api.service" /etc/systemd/system/switch2-controller-api.service

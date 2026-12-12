@@ -546,6 +546,11 @@ class _ControllerServer(nuxbt.controller.server.ControllerServer):
         return interrupt_channel, control_channel
 
 
+# nuxbt は上の override を self から名前で呼ぶので、版を上げて名前が変わると、override が呼ばれないまま動く。import の時点で
+# base に同じ名前があることを確かめ、無ければ AttributeError で止める
+for _overridden in ("connection_reset_watchdog", "save_connection", "connect"):
+    getattr(nuxbt.controller.server.ControllerServer, _overridden)
+
 # nuxbt の左スティックの変換表は、nuxbt 自身が SPI 0x603D で返す工場の較正値 (中心から右・上への幅が 1466・1583、
 # 中心が 2159・1916、左・下への幅が 1517・1465) と、正負の幅が入れ替わっている。
 # Switch はこの較正値で正規化するので、全倒しが上と左で届かず、右と下で範囲を超える。右スティックの表は較正値と合っている。

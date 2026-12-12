@@ -112,7 +112,7 @@ class Switches:
     def next_controller_fails(self, error: str) -> None:
         """次に作る controller の process は、作る途中で例外で終わり、理由として ``error`` を残す。
 
-        nuxbt と同じく、crashed と理由を別々に書く。
+        nuxbt の run() が例外で終わるときと同じく、crashed と理由を別々に書く。
         """
 
         def start(
