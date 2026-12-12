@@ -42,6 +42,18 @@ def _objects() -> _Objects:
         bus.close()
 
 
+def adapter_paths() -> list[str]:
+    """BlueZ が持つアダプタの D-Bus の path。
+
+    :raises dbus.exceptions.DBusException: bluetoothd に問い合わせられない
+    """
+    return [
+        str(path)
+        for path, interfaces in _objects().items()
+        if _ADAPTER_INTERFACE in interfaces
+    ]
+
+
 def _find_device(objects: _Objects, address: str) -> dict[str, object] | None:
     for interfaces in objects.values():
         device = interfaces.get(_DEVICE_INTERFACE)

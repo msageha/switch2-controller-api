@@ -2,6 +2,10 @@ class NotConnectedError(RuntimeError):
     pass
 
 
+class AlreadyConnectedError(RuntimeError):
+    pass
+
+
 class AdapterUnavailableError(RuntimeError):
     pass
 

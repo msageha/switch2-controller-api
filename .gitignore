@@ -34,6 +34,8 @@
 !/src/**
 !/deploy/
 !/deploy/**
+!/tests/
+!/tests/**
 
 # 後に書いた行が優先されるので、許可の行はこの節より上に足す。許可したディレクトリの下でも追跡しない。
 # API の設定は接続先の /etc/switch2-controller-api.env で渡し、.env は使わない

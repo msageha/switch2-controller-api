@@ -38,6 +38,11 @@ build = [
   "uv-build>=0.13.0,<0.14.0",
   "wheel",
 ]
+# テスト (tests/) の道具。mise run check-runtime が、本番と同じ手順で作った venv に版と hash で足して実行する
+test = [
+  "httpx>=0.28",
+  "pytest>=9",
+]
 
 [build-system]
 requires = ["uv_build>=0.13.0,<0.14.0"]
@@ -72,6 +77,10 @@ ignore = [
   "TRY003",
 ]
 
+[tool.ruff.lint.per-file-ignores]
+# pytest は assert で確かめ、期待する値はテストに直に書く。fixture は、効果 (偽物への差し替え) だけが要る fixture も引数で要求する
+"tests/**" = ["ARG001", "PLR2004", "S101"]
+
 [tool.ruff.lint.isort]
 combine-as-imports = true
 
@@ -85,3 +94,8 @@ exclude-newer = "7 days"
 name = "flatt"
 url = "https://pypi.flatt.tech/simple/"
 default = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+# 待ちが終わらない退行で止まったテストの、全 thread の stack を出す
+faulthandler_timeout = 60

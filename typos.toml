@@ -4,3 +4,6 @@ locale = "en-us"
 # GObject Introspection の略で、Debian のパッケージ名 (gir1.2-glib-2.0 等) に使われる
 [default.extend-words]
 gir = "gir"
+
+# nuxbt が controller を作る命令で受け取る引数の名前 (colour_body・colour_buttons)
+colour = "colour"

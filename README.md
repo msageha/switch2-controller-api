@@ -11,27 +11,31 @@ flowchart LR
 ```
 
 > [!WARNING]
-> 認証はありません。LAN 内の誰でも Switch 2 を操作できる前提で運用してください。ブラウザで開いた外部のサイトのページからの操作 (CSRF・DNS rebinding) は断ります (「デプロイ」)。
+> 認証はありません。LAN 内の誰でも Switch 2 を操作できる前提で運用してください。ブラウザで開いた外部のサイトのページからの操作 (CSRF・DNS rebinding) は断ります (「デプロイ」)。Bluetooth でも、待ち受けている間 (`state` が `connecting`) は、電波の届く範囲の機器がペアリング (自動で承認します) して接続でき、接続した機器が再接続の対象になります。
 
 ## 動かす環境
 
-- Debian 13 と、Bluetooth Classic (BR/EDR) に対応したアダプタ 1 つ。BLE は使いません。アダプタが複数あると、nuxbt が使うアダプタが API の起動ごとに変わりうるので、ペアリングしたアダプタと食い違います。
+- x86_64 か arm64 (64-bit) の Debian 13 と、Bluetooth Classic (BR/EDR) に対応したアダプタ 1 つ。32-bit の ARM では、nuxbt の依存 (PyQt6) に入れられる wheel が無いので動きません。BLE は使いません。アダプタが複数あると、API は BlueZ の path の順で最初のアダプタ (通常は `hci0`) を使います。ホストの起動や抜き差しで `hci` の番号が入れ替わると、ペアリングしたアダプタと食い違います。
 - input plugin が HID の L2CAP の PSM を先に取らないよう、BlueZ の plugin をすべて外して bluetoothd を動かすので、ほかの Bluetooth 機器 (キーボード等) と同じホストでは使えません。専用の VM などで動かします。
 - LXC などネットワーク名前空間を分けたコンテナでは動きません。カーネルは Bluetooth のソケットをホストのネットワーク名前空間でしか作らせないためです。
 
 ## デプロイ
 
-手元で `mise install` をしてから、ssh の接続先を `DEPLOY_HOST` に渡して実行します。接続先のユーザーは sudo を使える必要があります。
+手元で `mise install` をしてから、ssh の接続先を `DEPLOY_HOST` に渡して実行します。ssh に tty を割り当てずに sudo を実行するので、接続先のユーザーはパスワードなしで sudo を使える必要があります。
 
 ```bash
 DEPLOY_HOST=<user>@<host> mise run deploy
 ```
 
+送るのは git で追跡している file で、未 commit の変更も含みます。新しく作った file は `git add` してから実行します。送った revision (`git describe --always --dirty`) と、送った中身の tree の hash (未 commit の変更の中身も見分けられる) は、接続先の `/opt/switch2-controller-api/REVISION` に残ります。
+
 `deploy/install.sh` が接続先で次を行います。
 
 - BlueZ と、依存の build に要るパッケージを apt で入れる
-- `/opt/switch2-controller-api` に venv を作り、`uv.lock` で固定した依存を入れる
-- bluetoothd を plugin なしで起動する drop-in (`deploy/bluetooth-override.conf`) と、API の systemd unit (`deploy/switch2-controller-api.service`) を入れて起動する
+- `uv.lock` で固定した依存の venv を `/opt/switch2-controller-api/venvs/` の下に新しく作る。依存は `pyproject.toml` の index (`https://pypi.flatt.tech/simple/`) から取得する
+- 新しい版が今の設定 (`/etc/switch2-controller-api.env`) を受け付けることを確かめてから、API を止めて `/opt/switch2-controller-api/.venv` (symlink) をその venv に向け直す。ここまでに失敗すると、稼働中の API はそのまま動く
+- bluetoothd を plugin なしで起動する drop-in (`deploy/bluetooth-override.conf` を `/etc/systemd/system/bluetooth.service.d/switch2-controller-api.conf` に置く) と、API の systemd unit (`deploy/switch2-controller-api.service`) を入れて起動する
+- API が `/api/health` に応え、起動し直さずに動き続けることを確かめ、前の venv を消す。確かめられなければ、unit の状態と journal を出して失敗する (前の venv は `venvs/` に残る)
 
 API は `http://<host>:8000` で待ち受けます。Swagger UI は `/docs` です。
 
@@ -41,17 +45,21 @@ API は `http://<host>:8000` で待ち受けます。Swagger UI は `/docs` で�
 - `POST` で、`Origin` が API の URL と違う要求 (`403`)。curl など `Origin` を付けない client と、`/docs` の Swagger UI からの要求は通ります。
 - body が 1 MiB を超える要求 (`413`)。
 
-nuxbt の常駐プロセス (controller を管理する process と、ペアリングを承認する agent) が終わるか、再接続を見張る処理が止まると、API は非 0 で終了するか unit の watchdog に止められ、systemd が起動し直します。watchdog に止められたときは、止まった箇所として全 thread の traceback を journal に残します。
+reverse proxy の後ろに置くときは、proxy に `Host` を変えずに渡させ (nginx なら `proxy_set_header Host $http_host;`)、その名前を `ALLOWED_HOSTS` に書きます。proxy が TLS を終える (ブラウザで https で開く) なら、proxy に `X-Forwarded-Proto` を付けさせます (nginx なら `proxy_set_header X-Forwarded-Proto $scheme;`)。API がこの header を使うのは、uvicorn の `FORWARDED_ALLOW_IPS` (既定は `127.0.0.1`) の address から届いた要求だけなので、proxy が別の host にあれば、その IP アドレスを `/etc/switch2-controller-api.env` の `FORWARDED_ALLOW_IPS` に書きます。この header を使えないと、API は要求を http と見なし、https の `Origin` を付けた `POST` を `403` で断ります。
+
+nuxbt の常駐プロセス (controller を管理する process、ペアリングを承認する agent、process の間で状態を共有する Manager) が終わるか、再接続を見張る処理が止まると、API は非 0 で終了するか unit の watchdog に止められ、systemd が起動し直します。watchdog に止められたときは、止まった箇所として全 thread の traceback を journal に残します。
+
+API は bluetoothd の起動 (bluez の更新による起動し直しを含む) でも起動するので、止めておくときは `sudo systemctl stop` ではなく `sudo systemctl disable --now switch2-controller-api` を使います。
 
 ### 設定
 
-`/etc/switch2-controller-api.env` に環境変数で書き、`sudo systemctl restart switch2-controller-api` で反映します。
+`/etc/switch2-controller-api.env` に環境変数で書き、`sudo systemctl restart switch2-controller-api` で反映します。値に誤りがあると API は起動せず、restart が失敗します。理由は `journalctl -u switch2-controller-api` に出ます。
 
-| 変数             | 既定値 | 説明                                                                                                                                                                                                                                   |
-| ---------------- | ------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `SWITCH_ADDRESS` | (なし) | 起動時と切断の後に再接続する Switch の Bluetooth アドレス。ペアリング後に `/api/status` で分かる。省略すると、ペアリングで決まった対象を、API が起動し直したとき (上の自動の起動し直しを含む) に忘れる。再接続のしかたは「接続」を参照 |
-| `RETRY_INTERVAL` | `60`   | Switch に接続できないときに controller を作り直す間隔 (秒)。link key のある Switch へはこちらから再接続し、無い Switch には待ち受けを作り直す (待ち受けている間は作り直さない)                                                         |
-| `ALLOWED_HOSTS`  | (なし) | IP アドレスと `localhost` のほかに受け付ける、API の URL のホスト名 (例: `switch2.local`)。カンマで区切り、port は付けない。ここに無い名前で接続すると `400`                                                                           |
+| 変数             | 既定値 | 説明                                                                                                                                                                                                     |
+| ---------------- | ------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `SWITCH_ADDRESS` | (なし) | 起動時と切断の後に再接続する Switch の Bluetooth アドレス。省略すると、前に使っていた再接続の対象 (最後に接続した Switch 等) を使う (「接続」)。設定すると、API が起動するたびにこの Switch を対象にする |
+| `RETRY_INTERVAL` | `60`   | Switch に接続できないときに controller を作り直す間隔 (秒、10 以上)。link key のある Switch へはこちらから再接続し、無い Switch には待ち受けを作り直す (待ち受けている間は作り直さない)                  |
+| `ALLOWED_HOSTS`  | (なし) | IP アドレスと `localhost` のほかに受け付ける、API の URL のホスト名 (例: `switch2.local`)。カンマで区切り、port は付けない。ここに無い名前で接続すると `400`                                             |
 
 ## 使い方
 
@@ -60,23 +68,26 @@ nuxbt の常駐プロセス (controller を管理する process と、ペアリ�
 1. `POST /api/pair` を送る。
 2. Switch 2 で「コントローラー」→「持ちかた/順番を変える」を開く。
 3. `GET /api/status` の `state` が `connected` になったら、`POST /api/press` で `a` を 1 回だけ押し、画面が閉じるまで待つ。
-4. `switch_address` を `SWITCH_ADDRESS` に設定しておくと、API が起動し直した後もその Switch を再接続の対象にする (しかたは次の節)。
+
+接続した Switch が再接続の対象 (`switch_address`) になります。
 
 ### 接続
 
-| 操作                                                                                                                                                                      | Endpoint               |
-| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------- |
-| 接続状態 (`state`・再接続の対象の `switch_address`・直近の `error`・player 番号の `player`・実行を待つ入力の秒数の `pending_input_seconds`・BlueZ から読んだ `bluetooth`) | `GET /api/status`      |
-| ペアリングを待つ                                                                                                                                                          | `POST /api/pair`       |
-| 再接続の対象の Switch へ接続し直す。link key の無い Switch には待ち受けを作り直す (body と `switch_address` は省略可)                                                     | `POST /api/reconnect`  |
-| 切断し、自動の再接続も止める                                                                                                                                              | `POST /api/disconnect` |
+| 操作                                                                                                                                                                                                 | Endpoint               |
+| ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------- |
+| 接続状態 (`state`・保とうとする接続の `mode`・再接続の対象の `switch_address`・直近の `error`・player 番号の `player`・実行を待つ入力の秒数の `pending_input_seconds`・BlueZ から読んだ `bluetooth`) | `GET /api/status`      |
+| 今の接続を切ってペアリングを待つ (`mode` は `pairing`)。接続した Switch を再接続の対象にし、それまでは今の対象を残す                                                                                 | `POST /api/pair`       |
+| 再接続の対象の Switch へ接続し直す (`mode` は `reconnect`)。link key の無い Switch には待ち受けを作り直す (body と `switch_address` は省略可)。接続中に link key の無い Switch へ送ると `409`        | `POST /api/reconnect`  |
+| 切断し、`/api/reconnect` か `/api/pair` を送るまで接続しない (`mode` は `stopped`)。再接続の対象は残す                                                                                               | `POST /api/disconnect` |
+
+再接続の対象は、最後に接続した Switch か、`/api/reconnect` で渡した address です。待ち受けに対象と別の Switch が接続したときも、その Switch に替わります。対象と `mode` は `/var/lib/switch2-controller-api/reconnect-target.json` に残し、API が起動し直しても (watchdog などによる自動の起動し直しを含む) 使います。ペアリングの待ち受け (`pairing`) と `/api/disconnect` で止めたこと (`stopped`) も、起動し直した後に続きます。`SWITCH_ADDRESS` を設定すると、起動時の対象はその Switch になります。この file を読めないと API は起動せず、journal にその path を出します。file を消すと、対象と `mode` を忘れて起動します (`mode` は `reconnect`)。書き込めないとき (disk の不具合等) は journal に理由を出し、書けるまで書き直します。書けないまま API が起動し直すと、前に残した内容に戻ります。
 
 接続が切れると、nuxbt が同じ Switch へ 2 回まで再接続を試し (`state` は `reconnecting`)、失敗すると待ち受け (`connecting`) に移ります。その後の動きは、再接続の対象の link key を BlueZ が保存しているか (`/api/status` の `bluetooth.switch_bonded`) で変わります。
 
 - 保存しているとき: `RETRY_INTERVAL` 秒ごとに controller を作り直し、こちらから再接続を試します。
 - 保存していないとき: こちらからは接続せず、待ち受けを続けて本体からの再接続・再ペアリングを待ちます。Switch 2 はペアリングで No Bonding を指定するので、BlueZ は link key を保存せず、こちらから接続しても認証できません。本体から接続してこなければ、「持ちかた/順番を変える」を開いて再ペアリングし、ペアリングの手順 3 と同じく `a` を 1 回押して画面を閉じます。
 
-controller の process が落ちると `state` は `crashed` になり、理由を `error` と journal に残します。再接続の対象があれば、`RETRY_INTERVAL` 秒以内に controller を作り直します。
+controller の process が落ちると `state` は `crashed` になり、理由を `error` に残します。例外で終わったときは、例外の型と message を `error` に、traceback を journal に残します。`mode` が `pairing` か、再接続の対象があれば、`RETRY_INTERVAL` 秒以内に controller を作り直します。
 
 Switch 2 がスリープ中は再接続できません。Switch 2 のスリープは、この API が模す Switch 1 世代の Pro Controller では解除できないので、本体の電源ボタンか Joy-Con 2・Switch 2 の Pro Controller で解除します。こちらから再接続するときは、「持ちかた/順番を変える」の画面を閉じておきます。
 
@@ -90,7 +101,7 @@ Switch 2 がスリープ中は再接続できません。Switch 2 のスリー�
 
 `/api/clear` を除く入力は、Switch に接続しているときだけ受け付け、未接続なら `409` を返します。`202` は入力の列に積んだことを示し、Switch に届いたかは示しません。接続が切れると、再接続の後に古い入力を流さないよう、積んであった入力を捨てます。
 
-実行を待つ入力が 60 秒分を超えている間は、新しい入力を `429` で断り、受け付けられるようになるまでの見込みの秒数を `Retry-After` で返します。待つ秒数は、実行中と待っている入力の各行の秒数から見積もり、0 秒の行も 1 行ごとに約 7.6 ms (nuxbt が入力を進める周期) かかるものとして数えます。今の見込みは `/api/status` の `pending_input_seconds` で分かります。1 つの macro は 60 秒より長くても受け付けます。すぐに次の入力を送るときは、`/api/clear` で待っている入力を捨てます。
+実行を待つ入力が 60 秒分を超えている間は、新しい入力を `429` で断り、受け付けられるようになるまでの見込みの秒数を `Retry-After` で返します。待つ秒数は、実行中と待っている入力の各行から見積もります。nuxbt は約 7.6 ms の周期で入力を進めるので、各行は書いた秒数に 1〜2 周期を足した時間で数え、0 秒の行は 1 周期で数えます。今の見込みは `/api/status` の `pending_input_seconds` で分かります。1 つの macro は 60 秒より長くても受け付けます。すぐに次の入力を送るときは、`/api/clear` で待っている入力を捨てます。
 
 ```bash
 curl -X POST http://<host>:8000/api/press -H 'Content-Type: application/json' -d '{"buttons": ["a"]}'
@@ -127,13 +138,13 @@ mise trust    # このディレクトリの mise.toml を信頼する (初回の
 mise install  # mise.lock で固定した版のツールを入れ、git hook (pre-commit / commit-msg) を登録する
 ```
 
-main を checkout したままの `git commit` は hook が止めるので、作業はブランチで行います。commit 時の hook は整形 (dprint・ruff)・lint (ruff・shellcheck・jactionlint・zizmor・typos)・staged の差分の secret スキャン (gitleaks)・commit message の検査 (commitlint、Conventional Commits) を行います。CI (`.github/workflows/`) は PR ごとに同じ hook を全ファイルに実行し、Debian 13 の container で本番と同じ手順による依存の build と import (`mise run check-runtime`)、全履歴の secret スキャン、PR タイトルの検査も行います。
+main を checkout したままの `git commit` は hook が止めるので、作業はブランチで行います。commit 時の hook は整形 (dprint・ruff)・lint (ruff・shellcheck・jactionlint・zizmor・typos)・staged の差分の secret スキャン (gitleaks)・commit message の検査 (commitlint、Conventional Commits) を行います。CI (`.github/workflows/`) は PR ごとに同じ hook を全ファイルに実行し、x86_64 と arm64 の Debian 13 の container で本番と同じ手順による依存の build・import・テスト (`mise run check-runtime`)、全履歴の secret スキャン、PR タイトルの検査も行います。
 
-nuxbt が依存する dbus-python と PyGObject は Linux でしか build できないので、手元の検査は dev の依存 (ruff) だけで行い、API は Linux で動かして確かめます。
+テスト (`tests/`) は、API に HTTP の要求を送って確かめます (uvicorn の `Server` で起動するものを含む)。Bluetooth の向こう側にあたる、nuxbt が起動する process (controller を管理する process、ペアリングを承認する agent、状態を共有する Manager、controller ごとの process) と、bluetoothd との D-Bus の接続 (`dbus.SystemBus`) は偽物に置き換えるので、Switch とアダプタは要りません。unit の起動コマンド (uvicorn の CLI) と、nuxbt の process の起動・agent の BlueZ への登録 (D-Bus と GLib の main loop) は、テストを通らず、deploy の最後の確認で確かめます。nuxbt が依存する dbus-python と PyGObject は Linux でしか build できないので、手元の検査は dev の依存 (ruff) だけで行い、テストは `mise run check-runtime` (CI と同じく Debian 13 で root) で実行します。
 
 ### 依存の更新
 
-[Renovate](https://docs.renovatebot.com/) が [dope-corp/.github の preset](https://github.com/dope-corp/.github/blob/main/renovate-preset.json) で、毎週月曜 9 時前 (Asia/Tokyo) に更新の PR を作ります。版の更新は公開から 7 日たってから PR になります。
+[Renovate](https://docs.renovatebot.com/) が [dope-corp/.github の preset](https://github.com/dope-corp/.github/blob/main/renovate-preset.json) (使う版は `.github/renovate.json` の `extends` で固定する) で、毎週月曜 9 時前 (Asia/Tokyo) に更新の PR を作ります。版の更新は公開から 7 日たってから PR になります。
 
 | 対象                                       | 7 日の猶予をかける設定                        |
 | ------------------------------------------ | --------------------------------------------- |
@@ -143,7 +154,7 @@ nuxbt が依存する dbus-python と PyGObject は Linux でしか build でき
 
 次は 7 日を待たずに PR になります。脆弱性の alert による更新 (自動では merge しない)、dope-corp/.github の preset と reusable workflow の更新 (minor / patch は自動で merge する)、action の同じ tag のまま commit SHA だけが変わる更新 (digest) です。Docker の image の digest は、Docker Hub がその tag を最後に push した時刻から 7 日を待ちます。prek が hook 用に作る隔離環境 (commitlint 等) の推移的な依存にも猶予はかかりません。
 
-minor / patch、`uv.lock` の再解決、CI の verify job が使う Debian の image の digest は、CI が通れば Renovate が自動で merge します。nuxbt は `nuxbt_patches.py` が内部を差し替えるので版を固定し、更新の PR は自動で merge しません。差し替えが今も効くかを確かめ、`src/switch2_controller_api/nuxbt_patches.py` の `_PATCHED_NUXBT_VERSION` を同じ PR で新しい版に変えてから、手で merge します (変えないと import で止まり、CI の verify job が落ちます)。`.python-version` の Python の minor は、nuxbt 等の対応を確かめてから手で上げます。`mise.toml` の `[tools]` を手で変えたら、`mise lock` で `mise.lock` を追従させて同じ commit に含めます。
+minor / patch、`uv.lock` の再解決、CI の verify job が使う Debian の image の digest は、CI が通れば Renovate が自動で merge します。nuxbt は `nuxbt_patches.py` が内部を差し替えるので版を固定し、更新の PR は自動で merge しません。差し替えが今も効くかを実機で確かめ (テストは、controller の process で動く差し替えの多くを通りません)、`src/switch2_controller_api/nuxbt_patches.py` の `_PATCHED_NUXBT_VERSION` を同じ PR で新しい版に変えてから、手で merge します (変えないと import で止まり、CI の verify job が落ちます)。`.python-version` の Python の minor は、nuxbt 等の対応を確かめてから手で上げます。`mise.toml` の `[tools]` を手で変えたら、`mise lock` で `mise.lock` を追従させて同じ commit に含めます。
 
 共通ファイルは [dope-corp/template](https://github.com/dope-corp/template) から取り込んでいます。`mise run template-diff` で template の main との差分を表示します。
 
@@ -157,7 +168,7 @@ minor / patch、`uv.lock` の再解決、CI の verify job が使う Debian の 
 
 - **Usage:** `check-runtime`
 
-本番と同じ手順 (deploy/stage.sh と deploy/build-venv.sh) で依存を入れ、API のモジュールを import できるかを確かめる (CI の verify job と同じ)。
+本番と同じ手順 (deploy/stage.sh と deploy/build-venv.sh) で依存を入れ、API のモジュールを import し、テスト (tests/) を実行する (CI の verify job と同じ)。
 
 Debian 13 で root として実行する (apt で build 用のパッケージを入れる)。
 
@@ -165,9 +176,10 @@ Debian 13 で root として実行する (apt で build 用のパッケージを
 
 - **Usage:** `deploy`
 
-DEPLOY_HOST (ssh の接続先) に API を入れて起動し直す。
+DEPLOY_HOST (ssh の接続先) に API を入れて起動し直し、要求に応えるまで確かめる。
 
-接続先は Debian 13 で、Bluetooth のアダプタを持ち、ssh のユーザーが sudo を使えること。
+接続先は Debian 13 で、Bluetooth のアダプタを持ち、ssh のユーザーがパスワードなしで sudo を使えること。
+送るのは git で追跡している file (未 commit の変更を含む) で、送った revision と中身の tree の hash を接続先の /opt/switch2-controller-api/REVISION に残す。
 
 ## `docs`
 

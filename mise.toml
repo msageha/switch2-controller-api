@@ -32,7 +32,7 @@ run = [
 
 [tasks.check-runtime]
 description = """
-本番と同じ手順 (deploy/stage.sh と deploy/build-venv.sh) で依存を入れ、API のモジュールを import できるかを確かめる (CI の verify job と同じ)。
+本番と同じ手順 (deploy/stage.sh と deploy/build-venv.sh) で依存を入れ、API のモジュールを import し、テスト (tests/) を実行する (CI の verify job と同じ)。
 
 Debian 13 で root として実行する (apt で build 用のパッケージを入れる)。
 """
@@ -46,6 +46,11 @@ bash "${work}/stage/deploy/build-venv.sh" "${work}/stage" "${work}/.venv"
 "${work}/.venv/bin/python" -c 'import switch2_controller_api.main'
 # import しないモジュールの依存の欠けも、package の metadata から検出する
 "${work}/.venv/bin/pip" check
+# テストは、本番と同じ venv に入れた API を、uv.lock の版と hash で足したテストの道具で動かす
+uv export --quiet --locked --only-group test --no-emit-project --emit-index-url --format requirements-txt --output-file "${work}/test-requirements.txt"
+# pip の版は uv.lock で固定するので、新しい版の問い合わせと案内を出させない
+"${work}/.venv/bin/pip" install --quiet --disable-pip-version-check --require-hashes -r "${work}/test-requirements.txt"
+"${work}/.venv/bin/python" -m pytest
 '''
 
 [tasks.pre-commit]
@@ -60,22 +65,41 @@ run = "mise generate task-docs --inject --output README.md"
 
 [tasks.deploy]
 description = """
-DEPLOY_HOST (ssh の接続先) に API を入れて起動し直す。
+DEPLOY_HOST (ssh の接続先) に API を入れて起動し直し、要求に応えるまで確かめる。
 
-接続先は Debian 13 で、Bluetooth のアダプタを持ち、ssh のユーザーが sudo を使えること。
+接続先は Debian 13 で、Bluetooth のアダプタを持ち、ssh のユーザーがパスワードなしで sudo を使えること。
+送るのは git で追跡している file (未 commit の変更を含む) で、送った revision と中身の tree の hash を接続先の /opt/switch2-controller-api/REVISION に残す。
 """
-run = """
+run = '''
 #!/usr/bin/env bash
 set -euo pipefail
 : "${DEPLOY_HOST:?set DEPLOY_HOST to the ssh destination}"
-staging="$(mktemp -d)"
-trap 'rm -rf "$staging"' EXIT
-bash deploy/stage.sh "$staging"
-remote_dir=/tmp/switch2-controller-api
-ssh "$DEPLOY_HOST" "rm -rf $remote_dir"
-scp -rq "$staging" "$DEPLOY_HOST:$remote_dir"
-ssh "$DEPLOY_HOST" "sudo bash $remote_dir/deploy/install.sh $remote_dir && rm -rf $remote_dir"
-"""
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+# 未追跡の file (手元の設定や秘密の値) を本番に入れないよう、追跡している file だけを未 commit の変更ごと取り出す。
+# git stash create は、ref・index・作業ツリーに触れずに未 commit の変更の commit を作る (変更が無ければ何も出さない)
+tree="$(git stash create)"
+mkdir "$work/source"
+git archive "${tree:-HEAD}" | tar -x -C "$work/source"
+bash "$work/source/deploy/stage.sh" "$work/stage"
+# --dirty は未 commit の変更の有無しか表さないので、送った中身を見分けられるよう tree の hash も残す
+described="$(git describe --always --dirty)"
+tree_hash="$(git rev-parse --short "${tree:-HEAD}^{tree}")"
+echo "$described (tree $tree_hash)" > "$work/stage/REVISION"
+echo "deploying $(cat "$work/stage/REVISION") to $DEPLOY_HOST"
+# 接続先のほかの user が中身を差し替えられないよう、ssh の user だけが書ける一時ディレクトリに置く
+remote_dir="$(ssh "$DEPLOY_HOST" mktemp -d)"
+# 接続先の shell が解釈する command に埋め込むので、出力 (login の設定が出すものが混ざりうる) が path だけかを確かめる
+if [[ ! "$remote_dir" =~ ^/[A-Za-z0-9._/-]+$ ]]; then
+  echo "unexpected output of mktemp on $DEPLOY_HOST: $remote_dir" >&2
+  exit 1
+fi
+# 接続先の後片付けに失敗しても (接続が切れた等)、手元の一時ディレクトリは消し、deploy の終了コードを返す
+trap 'status=$?; rm -rf "$work"; ssh "$DEPLOY_HOST" "rm -rf $remote_dir" || echo "warning: could not remove $remote_dir on $DEPLOY_HOST" >&2; exit "$status"' EXIT
+scp -rq "$work/stage" "$DEPLOY_HOST:$remote_dir"
+# ssh に tty が無いので、パスワードを求める sudo は入力を待たずに失敗させる (-n)
+ssh "$DEPLOY_HOST" "sudo -n bash $remote_dir/stage/deploy/install.sh $remote_dir/stage"
+'''
 
 [tasks.template-diff]
 description = "共通ファイルを dope-corp/template の main と比べて差分を表示する"

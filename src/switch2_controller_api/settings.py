@@ -1,31 +1,44 @@
 """環境変数から読む設定。import 時に検証し、不正なら起動前に失敗する。"""
 
+from pathlib import Path
 from typing import Annotated
 
 from pydantic import Field, StringConstraints, field_validator
-from pydantic_settings import BaseSettings, NoDecode
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 BLUETOOTH_ADDRESS_PATTERN = r"^[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5}$"
 
 
 class Settings(BaseSettings):
+    # env file で値だけを消した行 (SWITCH_ADDRESS= 等) は、省略と同じに既定値にする
+    model_config = SettingsConfigDict(env_ignore_empty=True)
+
     switch_address: str | None = Field(
         default=None,
         pattern=BLUETOOTH_ADDRESS_PATTERN,
         description=(
             "起動時と切断の後に再接続する Switch の Bluetooth アドレス。"
-            "切断の直後は nuxbt が 2 回再接続を試し、その後は、link key を BlueZ が保存している (Bonded) ならこちらから再接続を試し、"
+            "切断の直後は nuxbt が最大 2 回再接続を試し、その後は、link key を BlueZ が保存している (Bonded) ならこちらから再接続を試し、"
             "保存していない (Switch 2) なら本体からの接続を待ち受ける。"
-            "省略すると、ペアリングしてから再接続の対象が決まる (再起動すると忘れる)"
+            "省略すると、state_directory に残した、前に使っていた再接続の対象 (最後に接続した Switch 等) を使う。設定すると、残した対象より優先する"
         ),
     )
     retry_interval: float = Field(
         default=60.0,
-        gt=0,
+        # link key のある Switch へは、待ち受けていてもこの間隔で作り直すので、本体からの接続と handshake (通常は数秒) を
+        # 途中で切らない長さにする
+        ge=10,
         allow_inf_nan=False,
         description=(
-            "Switch に接続できないときに controller を作り直す間隔 (秒)。"
+            "Switch に接続できないときに controller を作り直す間隔 (秒、10 以上)。"
             "link key のある Switch へはこちらから再接続し、無い Switch には待ち受けを作り直す (待ち受けている間は作り直さない)"
+        ),
+    )
+    state_directory: Path | None = Field(
+        default=None,
+        description=(
+            "再接続の対象と mode (/api/status の mode) を残し、API が起動し直しても使う directory。"
+            "systemd の unit の StateDirectory= が設定する。無ければ残さない"
         ),
     )
     # port や scheme を付けた名前は Host のホスト名と一致せず、その名前で接続した要求がすべて 400 になるので、起動時に弾く
@@ -45,10 +58,13 @@ class Settings(BaseSettings):
     @field_validator("allowed_hosts", mode="before")
     @classmethod
     def _split_host_names(cls, value: object) -> object:
-        # 環境変数ではカンマ区切りで書く。ホスト名は大文字と小文字を区別しないので、小文字にそろえる
+        # 環境変数ではカンマ区切りで書く。Host と同じく、小文字にそろえ (ホスト名は大文字と小文字を区別しない)、
+        # 末尾の dot (同じ名前の FQDN 表記) を外す
         if isinstance(value, str):
             return frozenset(
-                name.strip().lower() for name in value.split(",") if name.strip()
+                name.strip().lower().removesuffix(".")
+                for name in value.split(",")
+                if name.strip()
             )
         return value
 

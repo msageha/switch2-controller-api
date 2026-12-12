@@ -5,6 +5,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidateAs
 
 from switch2_controller_api.controller import (
     MAX_PENDING_INPUT_SECONDS,
+    ConnectionMode,
     ConnectionState,
     Controller,
 )
@@ -41,7 +42,7 @@ class BluetoothStatusResponse(BaseModel):
     )
     switch_bonded: bool | None = Field(
         description=(
-            "再接続の対象の link key を BlueZ が保存しているか。true なら、切断の後に nuxbt の再接続 (2 回) が失敗しても、"
+            "再接続の対象の link key を BlueZ が保存しているか。true なら、切断の後に nuxbt の再接続 (最大 2 回) が失敗しても、"
             "RETRY_INTERVAL ごとにこちらから再接続を試す。false なら Switch からの接続を待ち受ける。"
             "Switch 2 はペアリングで No Bonding を指定し、BlueZ が link key を保存しないので false になる。対象が無いときは null"
         )
@@ -55,9 +56,15 @@ class StatusResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     state: ConnectionState
-    switch_address: str | None = Field(description="再接続の対象の Switch")
+    mode: ConnectionMode
+    switch_address: str | None = Field(
+        description="再接続の対象の Switch (英字は大文字)。別の Switch が接続すると、その Switch に替わる"
+    )
     error: str | None = Field(
-        description="直近の接続の失敗の理由。Switch に接続すると null に戻る"
+        description=(
+            "直近の接続の失敗の理由。controller の process が例外で終わったときは、例外の型と message "
+            "(原因の例外を ` <- ` でつなぐ)。Switch に接続すると null に戻る"
+        )
     )
     player: int | None = Field(
         description="Switch が割り当てた player 番号 (1〜4)。接続していないか、割り当ての前は null"
@@ -147,16 +154,20 @@ _INPUT_NOT_ACCEPTED: dict[int | str, dict[str, Any]] = {
         },
     },
 }
-_ADAPTER_UNAVAILABLE: dict[int | str, dict[str, Any]] = {
+_PAIRING_LISTENER_UNAVAILABLE: dict[int | str, dict[str, Any]] = {
     503: {
         "model": ErrorResponse,
-        "description": "Bluetooth のアダプタか bluetoothd を使えない",
+        "description": (
+            "Bluetooth のアダプタか bluetoothd を使えず、待ち受けを作れない。今の接続は切り、mode は pairing のまま、"
+            "RETRY_INTERVAL ごとに待ち受けを作り直す"
+        ),
     }
 }
 
 
+# ほかの endpoint は thread pool で動き、Controller の lock を待つ要求が pool を使い切ると待たされるので、event loop で返す
 @router.get("/health", tags=["system"])
-def health() -> dict[str, str]:
+async def health() -> dict[str, str]:
     """Bluetooth には触れず、サーバーの生存だけを返す。"""
     return {"status": "ok"}
 
@@ -167,10 +178,16 @@ def status(controller: ControllerDep) -> StatusResponse:
 
 
 @router.post(
-    "/pair", status_code=202, tags=["connection"], responses=_ADAPTER_UNAVAILABLE
+    "/pair",
+    status_code=202,
+    tags=["connection"],
+    responses=_PAIRING_LISTENER_UNAVAILABLE,
 )
 def pair(controller: ControllerDep) -> StatusResponse:
-    """ペアリングを待つ。Switch 2 で「コントローラー」→「持ちかた/順番を変える」を開くと接続される。"""
+    """今の接続を切ってペアリングを待つ (mode は pairing)。Switch 2 で「コントローラー」→「持ちかた/順番を変える」を開くと接続される。
+
+    接続した Switch を再接続の対象にする。それまでは今の対象を残し、待ち受けが落ちたら作り直す。
+    """
     controller.pair()
     return status(controller)
 
@@ -182,18 +199,28 @@ def pair(controller: ControllerDep) -> StatusResponse:
     responses={
         409: {
             "model": ErrorResponse,
-            "description": "switch_address を省いたが、再接続の対象が無い",
+            "description": (
+                "switch_address を省いたが再接続の対象が無い。または Switch に接続していて、接続し直す相手の link key が無い "
+                "(先に /api/disconnect を送る)"
+            ),
         },
-        **_ADAPTER_UNAVAILABLE,
+        503: {
+            "model": ErrorResponse,
+            "description": (
+                "Bluetooth のアダプタか bluetoothd を使えない。link key の有無を bluetoothd に問い合わせられなかったときは、"
+                "接続し直さない。controller を作れなかったときは、対象と mode を変えたうえで、RETRY_INTERVAL ごとに作り直す"
+            ),
+        },
     },
 )
 def reconnect(
     controller: ControllerDep, body: ReconnectRequest | None = None
 ) -> StatusResponse:
-    """再接続の対象の Switch へ接続し直す。body は省略できる。
+    """再接続の対象の Switch へ接続し直し、mode を reconnect に戻す。body は省略できる。
 
     link key を BlueZ が保存している Switch へは、こちらから接続し直す。Switch がスリープ中や「持ちかた/順番を変える」の画面では接続できない。
-    保存していない Switch (Switch 2) には、こちらから接続せず、本体からの再接続を待ち受け直す。
+    保存していない Switch (Switch 2) には、こちらから接続せず、本体からの再接続を待ち受け直す。接続していると、今の接続を切って
+    本体から接続してくるまで操作できなくなるので、409 で断る。
     """
     controller.reconnect(body.switch_address if body is not None else None)
     return status(controller)
@@ -201,7 +228,7 @@ def reconnect(
 
 @router.post("/disconnect", tags=["connection"])
 def disconnect(controller: ControllerDep) -> StatusResponse:
-    """接続を切り、自動の再接続も止める。"""
+    """接続を切り、/api/reconnect か /api/pair を送るまで接続しない (mode は stopped)。再接続の対象は残す。"""
     controller.disconnect()
     return status(controller)
 

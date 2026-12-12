@@ -57,7 +57,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
 
-  # 検査の hook は dev の依存しか入れないので、自動で merge される依存の更新で本番の依存の build や import が
+  # 検査の hook は dev の依存しか入れないので、自動で merge される依存の更新で本番の依存の build・import・要求の処理が
   # 壊れても prek job では検出できない。本番の Debian 13 の system Python と apt のライブラリで build するよう、container で動かす
   verify:
     name: verify
@@ -89,7 +89,38 @@ jobs:
         env:
           MISE_NO_HOOKS: "1"
 
-      - name: Build and import the runtime dependencies
+      - name: Build the runtime dependencies and run the tests
+        run: mise run --skip-tools check-runtime
+
+  # 依存の wheel は architecture ごとに別なので、本番の host になりうる arm64 (Raspberry Pi 等) でも verify と同じ手順を実行する
+  verify-arm64:
+    name: verify (arm64)
+    if: ${{ github.event.action != 'closed' }}
+    runs-on: ubuntu-24.04-arm
+    container:
+      image: debian:13-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Prepare apt and curl
+        run: |
+          apt-get update -q
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends curl ca-certificates
+
+      - name: Install mise
+        uses: jdx/mise-action@3277a0f272901982804abc53abd93520db809be4 # v5.4.0
+        with:
+          # renovate: depName=jdx/mise
+          version: 2026.12.2
+          install_args: uv
+        env:
+          MISE_NO_HOOKS: "1"
+
+      - name: Build the runtime dependencies and run the tests
         run: mise run --skip-tools check-runtime
 
   gitleaks:
