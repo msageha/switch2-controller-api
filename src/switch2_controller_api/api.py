@@ -58,7 +58,7 @@ class StatusResponse(BaseModel):
     state: ConnectionState
     mode: ConnectionMode
     switch_address: str | None = Field(
-        description="再接続の対象の Switch (英字は大文字)。/api/pair で接続した Switch か、/api/reconnect で渡した address に替わる"
+        description="再接続の対象の Switch (英字は大文字)。/api/pair の後に最初に接続した Switch か、/api/reconnect で渡した address に替わる"
     )
     error: str | None = Field(
         description=(
@@ -189,7 +189,7 @@ def status(controller: ControllerDep) -> StatusResponse:
 def pair(controller: ControllerDep) -> StatusResponse:
     """今の接続を切ってペアリングを待つ (mode は pairing)。Switch 2 で「コントローラー」→「持ちかた/順番を変える」を開くと接続される。
 
-    接続した Switch を再接続の対象にする。それまでは今の対象を残し、待ち受けが落ちたら作り直す。
+    最初に接続した Switch を再接続の対象にする。それまでは今の対象を残し、待ち受けが落ちたら作り直す。
     """
     controller.pair()
     return status(controller)

@@ -82,7 +82,7 @@ class ConnectionMode(StrEnum):
 
     - reconnect: 再接続の対象があれば、その Switch との接続を保つ (切れたら、待ち受けるか、こちらから再接続する)。
       待ち受けに対象と別の Switch が接続したら、入力を送らずに切る。対象が無ければ何もしない
-    - pairing: ペアリングを待ち受ける (/api/pair の後)。接続した Switch を再接続の対象にして reconnect に戻る
+    - pairing: ペアリングを待ち受ける (/api/pair の後)。最初に接続した Switch を再接続の対象にして reconnect に戻る
     - stopped: 接続しない (/api/disconnect の後)。/api/reconnect か /api/pair を送るまで続く
 
     reconnect と stopped は、API が起動し直しても続く。pairing の途中で起動し直すと、ペアリングを始める前の対象を残して
@@ -112,7 +112,7 @@ class _SavedTarget(BaseModel):
         pattern=BLUETOOTH_ADDRESS_PATTERN, description="再接続の対象の Switch"
     )
     mode: Literal[ConnectionMode.RECONNECT, ConnectionMode.STOPPED] = Field(
-        description="起動したときの mode。pairing は残さない"
+        description="次に起動したときの mode。pairing は stopped として残す"
     )
 
 
@@ -180,9 +180,17 @@ def _crash_reason(details: dict[str, Any]) -> str:
     return details["errors"] or "controller process exited"
 
 
-def _connected_to_other_switch(details: dict[str, Any], target: str | None) -> bool:
-    """再接続の対象と別の Switch が接続しているか。待ち受けにはどの Switch も接続できる。"""
-    return details["state"] == "connected" and details["last_connection"] != target
+def _peer_is_other_switch(details: dict[str, Any], target: str | None) -> bool:
+    """再接続の対象と別の Switch に接続しているか、切断の後にその Switch へ再接続しているか。
+
+    待ち受けにはどの Switch も接続でき、nuxbt は切断の後、最後に接続した Switch (``last_connection``) へ再接続する。
+    作ったばかりの controller が対象へ再接続している間は、接続先がまだ記録されていない (None)。
+    """
+    peer = details["last_connection"]
+    return details["state"] in {"connected", "reconnecting"} and peer not in {
+        None,
+        target,
+    }
 
 
 def _connection_state(
@@ -195,7 +203,7 @@ def _connection_state(
     if state is not ConnectionState.CRASHED and process_exited(details):
         return ConnectionState.CRASHED
     # 対象と別の Switch は入力を送る相手ではないので、対象の接続を待っている状態とする (watcher が切る)
-    if _connected_to_other_switch(details, target):
+    if _peer_is_other_switch(details, target):
         return ConnectionState.CONNECTING
     return state
 
@@ -242,9 +250,21 @@ class Controller:
         self._nx.wait_for_agent()
         self._lock = threading.Lock()
         self._index: int | None = None
-        address = (
-            saved.switch_address if saved is not None else None
-        ) or switch_address
+        saved_address = saved.switch_address if saved is not None else None
+        # SWITCH_ADDRESS を書き換えて起動し直しても対象は替わらないので、使わなかったことを journal に残す
+        if (
+            saved_address
+            and switch_address
+            and switch_address.upper() != saved_address.upper()
+        ):
+            logger.warning(
+                "SWITCH_ADDRESS %s is not used: the saved reconnect target %s takes precedence "
+                "(change it with /api/reconnect or /api/pair)",
+                switch_address,
+                saved_address,
+            )
+        # file が無いときに加えて、対象の無い file (SWITCH_ADDRESS を設定せずに起動した後に残る) のときも SWITCH_ADDRESS を使う
+        address = saved_address or switch_address
         # address は大文字で持つ (nuxbt が記録する接続先と比べるため)
         self._switch_address = address.upper() if address else None
         self._mode = ConnectionMode.RECONNECT if saved is None else saved.mode
@@ -275,7 +295,7 @@ class Controller:
             self._detach()
 
     def pair(self) -> None:
-        """今の接続を切ってペアリングを待ち受け、接続した Switch を再接続の対象にする。
+        """今の接続を切ってペアリングを待ち受け、最初に接続した Switch を再接続の対象にする。
 
         Switch 2 で「コントローラー」→「持ちかた/順番を変える」を開くと接続される。接続するまでは今の対象を残す。
         待ち受けを作れなかったときや待ち受けが落ちたときは、RETRY_INTERVAL ごとに作り直す。
@@ -435,12 +455,12 @@ class Controller:
         if self._index is None:
             return None, ConnectionState.DISCONNECTED
         details = self._nx.state[self._index].copy()
-        peer = details["last_connection"]
-        # ペアリングの待ち受けは作るたびに新しい controller なので、接続先が記録されていれば、この待ち受けに接続した Switch。
-        # 接続した直後に切断されても対象を覚えるよう、connected を見たときに限らない
-        if self._mode is ConnectionMode.PAIRING and peer:
-            logger.info("paired with %s; reconnecting to it from now on", peer)
-            self._switch_address = peer
+        # ペアリングの待ち受けは作るたびに新しい controller なので、最初の接続先が記録されていれば、この待ち受けに最初に
+        # 接続した Switch。接続した直後に切断されても対象を覚えるよう、connected を見たときに限らない
+        paired = details.get("first_connection")
+        if self._mode is ConnectionMode.PAIRING and paired:
+            logger.info("paired with %s; reconnecting to it from now on", paired)
+            self._switch_address = paired
             self._mode = ConnectionMode.RECONNECT
         state = _connection_state(details, self._switch_address)
         # 失敗の理由は、作り直した後も接続するまで残す
@@ -528,15 +548,17 @@ class Controller:
             return
         if state is ConnectionState.CRASHED and changed:
             logger.error("controller %d stopped: %s", self._index, self._error)
-        if state is ConnectionState.CONNECTING and _connected_to_other_switch(
+        if state is ConnectionState.CONNECTING and _peer_is_other_switch(
             details, self._switch_address
         ):
-            # 待ち受けを塞がないよう、RETRY_INTERVAL を待たずに切る
+            # 待ち受けを塞がないよう、RETRY_INTERVAL を待たずに切る。bluetoothd に問い合わせられないときも切り、
+            # 作り直すのは問い合わせられるようになってから (下の再接続の経路) にする
             logger.warning(
                 "%s connected instead of %s; disconnecting it",
                 details["last_connection"],
                 self._switch_address,
             )
+            self._detach()
             bonded = is_bonded(self._switch_address)
             self._attach(reconnect_address=self._switch_address if bonded else None)
             return

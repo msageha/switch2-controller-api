@@ -69,7 +69,7 @@ def test_pairing_the_current_target_again_returns_to_reconnect(
 def test_pairing_reports_why_the_controller_failed_while_being_created(
     api: StartApi, switches: Switches
 ) -> None:
-    error = "RuntimeError: cannot create a Bluetooth socket: [Errno 97] Address family not supported by protocol"
+    error = "RuntimeError: cannot create a Bluetooth socket <- OSError: [Errno 97] Address family not supported by protocol"
     with api() as client:
         switches.next_controller_fails(error)
         response = client.post("/api/pair")
@@ -392,7 +392,8 @@ def test_pairing_stops_with_the_previous_target_when_the_api_restarts(
     with api(switch_address=PAIRED_SWITCH) as client:
         wait_until(lambda: switches.created == [None])
         client.post("/api/pair")
-    with api() as client:
+    # 前の対象は SWITCH_ADDRESS ではなく、残した file から読む
+    with api(switch_address=None) as client:
         switches.clock.advance(RETRY_INTERVAL)
         pass_one_check()
         body = status(client)

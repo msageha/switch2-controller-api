@@ -18,7 +18,7 @@ class Settings(BaseSettings):
         pattern=BLUETOOTH_ADDRESS_PATTERN,
         description=(
             "再接続の対象が決まっていないとき (state_directory に残した対象が無いとき) に、対象にする Switch の Bluetooth アドレス。"
-            "対象を残した後は、/api/pair で接続した Switch か /api/reconnect で渡した address が対象になり、この設定は使わない"
+            "対象を残した後は、/api/pair の後に最初に接続した Switch か /api/reconnect で渡した address が対象になり、この設定は使わない"
         ),
     )
     retry_interval: float = Field(

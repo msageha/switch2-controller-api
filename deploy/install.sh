@@ -41,14 +41,37 @@ systemd-run --quiet --wait --pipe --collect \
 install -D -m 0644 "${src}/deploy/bluetooth-override.conf" /etc/systemd/system/bluetooth.service.d/switch2-controller-api.conf
 install -m 0644 "${src}/deploy/switch2-controller-api.service" /etc/systemd/system/switch2-controller-api.service
 systemctl daemon-reload
+# 切り替えた後に失敗して終わるとき (EXIT の trap) に、unit の状態と journal と、最後に確かめた版へ戻す command を出す。
+# .venv が指す新しい venv は消さず、次に確かめ終えた deploy が消す
+report_failure() {
+  local status=$?
+  if ((status == 0)); then
+    return
+  fi
+  echo "the deploy failed after switching switch2-controller-api to the new version; its status and log follow" >&2
+  # API は bluetooth.service を Requires= に持つので、bluetoothd が起動しないと API も起動しない
+  systemctl --no-pager status switch2-controller-api bluetooth >&2 || true
+  journalctl --no-pager -u switch2-controller-api -n 50 >&2 || true
+  # 確かめ終えた deploy はほかの venv を消すので、VERIFIED のある venv は通常 1 つ。venv の名前は作った時刻なので、
+  # 複数あれば (消す途中で失敗した等) 最後のものが最後に確かめた版
+  local verified=("${dest}"/venvs/*/VERIFIED)
+  if [[ -e "${verified[-1]}" ]]; then
+    local previous="${verified[-1]%/VERIFIED}"
+    local revision
+    revision="$(cat "${previous}/REVISION")"
+    echo "to go back to the last verified version (${revision}), run:" >&2
+    echo "  sudo ln -sfn ${previous} ${dest}/.venv && sudo systemctl restart switch2-controller-api" >&2
+  fi
+}
 # API を止めた後は、確かめ終えるまで何も出力しない。手元の deploy が中断して ssh の出力を読む側がいなくなると、
 # 次の出力で SIGPIPE になって終わり、API が止まったまま残るため
 systemctl enable --quiet switch2-controller-api
 # 動いている process が使う venv を、その下で消したり差し替えたりしないよう、API を止めてから向け直す
 systemctl stop switch2-controller-api
+# ここからの失敗 (bluetoothd を起動し直せない、API が起動しない等) は、どれも report_failure で報告する
+trap report_failure EXIT
 rm -rf "${dest}/.venv"
 ln -s "${venv}" "${dest}/.venv"
-trap - EXIT
 # bluetoothd の restart で、WantedBy=bluetooth.service により API も起動する。起動できたかは後の start で確かめる
 systemctl restart bluetooth
 
@@ -58,32 +81,22 @@ health_check=("${dest}/.venv/bin/python" -I -c 'import sys, urllib.request; urll
 # unit は Type=notify なので、起動の途中で終わる (設定の誤り等) と start が失敗する。起動した後も、要求に応え続け、
 # 起動し直していないかを確かめる (nuxbt の process が起動の直後に終わると、API は watcher の確認 (1 秒ごと) で終了し、
 # Restart=on-failure で RestartSec の後に起動し直す)
-if systemctl start switch2-controller-api; then
+api_stays_up() {
+  systemctl start switch2-controller-api || return
   for _ in {1..30}; do
     if "${health_check[@]}" 2>/dev/null; then
       sleep 5
+      local restarts
       restarts="$(systemctl show --property NRestarts --value switch2-controller-api)"
-      if [[ "${restarts}" == 0 ]] && "${health_check[@]}" 2>/dev/null; then
-        # 新しい venv で動き続けることを確かめてから、前に使っていた venv と、切り替えた後に失敗した venv を消す。
-        # 次の deploy が失敗したときの戻し先として、確かめたことを残す
-        touch "${venv}/VERIFIED"
-        find "${dest}/venvs" -mindepth 1 -maxdepth 1 ! -path "${venv}" -exec rm -rf {} +
-        exit 0
-      fi
-      break
+      [[ "${restarts}" == 0 ]] && "${health_check[@]}" 2>/dev/null
+      return
     fi
     sleep 1
   done
-fi
-echo "switch2-controller-api did not stay up after the deploy; its status and log follow" >&2
-systemctl --no-pager status switch2-controller-api >&2 || true
-journalctl --no-pager -u switch2-controller-api -n 50 >&2 || true
-# 確かめ終えた deploy はほかの venv を消すので、VERIFIED のある venv は多くて 1 つ
-verified=("${dest}"/venvs/*/VERIFIED)
-if [[ -e "${verified[0]}" ]]; then
-  previous="${verified[0]%/VERIFIED}"
-  revision="$(cat "${previous}/REVISION")"
-  echo "to go back to the last verified version (${revision}), run:" >&2
-  echo "  sudo ln -sfn ${previous} ${dest}/.venv && sudo systemctl restart switch2-controller-api" >&2
-fi
-exit 1
+  return 1
+}
+api_stays_up
+# 新しい venv で動き続けることを確かめてから、前に使っていた venv と、切り替えた後に失敗した venv を消す。
+# 次の deploy が失敗したときの戻し先として、確かめたことを残す
+touch "${venv}/VERIFIED"
+find "${dest}/venvs" -mindepth 1 -maxdepth 1 ! -path "${venv}" -exec rm -rf {} +

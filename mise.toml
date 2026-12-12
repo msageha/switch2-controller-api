@@ -79,13 +79,16 @@ trap 'rm -rf "$work"' EXIT
 # 未追跡の file (手元の設定や秘密の値) を本番に入れないよう、追跡している file だけを未 commit の変更ごと取り出す。
 # git stash create は、ref・index・作業ツリーに触れずに未 commit の変更の commit を作る (変更が無ければ何も出さない)
 snapshot="$(git stash create)"
+# 送る commit を 1 回だけ決め、取り出す中身と REVISION をそろえる (取り出している間に commit・checkout されても食い違わない)。
+# 未 commit の変更があれば snapshot を送り、その親 (^1) が元の commit
+commit="${snapshot:-$(git rev-parse HEAD)}"
 mkdir "$work/source"
-git archive "${snapshot:-HEAD}" | tar -x -C "$work/source"
+git archive "$commit" | tar -x -C "$work/source"
 bash "$work/source/deploy/stage.sh" "$work/stage"
 # -dirty は送った中身に未 commit の変更があったか (取り出した後の作業ツリーではなく)。変更の中身を見分けられるよう、
 # 送った tree の hash も残す
-described="$(git describe --always HEAD)${snapshot:+-dirty}"
-tree_hash="$(git rev-parse --short "${snapshot:-HEAD}^{tree}")"
+described="$(git describe --always "$commit${snapshot:+^1}")${snapshot:+-dirty}"
+tree_hash="$(git rev-parse --short "$commit^{tree}")"
 echo "$described (tree $tree_hash)" > "$work/stage/REVISION"
 echo "deploying $(cat "$work/stage/REVISION") to $DEPLOY_HOST"
 # 接続先のほかの user が中身を差し替えられないよう、ssh の user だけが書ける一時ディレクトリに置く

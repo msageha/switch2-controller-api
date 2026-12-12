@@ -93,9 +93,9 @@ class Switches:
 
     def connect(self, address: str) -> None:
         """今の controller に ``address`` の Switch が接続し、player 1 を割り当てる。"""
-        self._controller_state().update(
-            state="connected", last_connection=address, player_number=1
-        )
+        controller = self._controller_state()
+        controller.setdefault("first_connection", address)
+        controller.update(state="connected", last_connection=address, player_number=1)
 
     def listen(self) -> None:
         """今の controller が、Switch からの接続の待ち受けに移る (nuxbt は再接続に失敗すると待ち受ける)。"""
@@ -110,14 +110,21 @@ class Switches:
         self._controller_state()["pid"] = _NO_PROCESS
 
     def next_controller_fails(self, error: str) -> None:
-        """次に作る controller の process は、作る途中で例外で終わり、理由として ``error`` を残す。"""
+        """次に作る controller の process は、作る途中で例外で終わり、理由として ``error`` を残す。
+
+        nuxbt と同じく、crashed と理由を別々に書く。
+        """
 
         def start(
             states: MutableMapping[int, dict[str, object]],
             index: int,
             state: dict[str, object],
         ) -> None:
-            states[index] = {**state, "state": "crashed", "errors": error}
+            controller = {**state, "state": "crashed"}
+            states[index] = controller
+            timer = threading.Timer(0.2, controller.update, kwargs={"errors": error})
+            timer.daemon = True
+            timer.start()
 
         self.next_start = start
 

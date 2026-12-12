@@ -31,11 +31,14 @@ DEPLOY_HOST=<user>@<host> mise run deploy
 
 `deploy/install.sh` が接続先で次を行います。
 
-- BlueZ と、依存の build に要るパッケージを apt で入れる
-- `uv.lock` で固定した依存の venv を `/opt/switch2-controller-api/venvs/` の下に新しく作る。依存は `pyproject.toml` の index (`https://pypi.flatt.tech/simple/`) から取得する
-- 新しい版を import でき、今の設定 (`/etc/switch2-controller-api.env`) を受け付けることを確かめてから、API を止めて `/opt/switch2-controller-api/.venv` (symlink) をその venv に向け直す。ここまでに失敗すると、稼働中の API はそのまま動き、新しい venv は消す
-- bluetoothd を plugin なしで起動する drop-in (`deploy/bluetooth-override.conf` を `/etc/systemd/system/bluetooth.service.d/switch2-controller-api.conf` に置く) と、API の systemd unit (`deploy/switch2-controller-api.service`) を入れて起動する
-- API が `/api/health` に応え、起動し直さずに動き続けることを確かめ、前の venv を消す。確かめられなければ、unit の状態と journal を出して失敗する。前の venv は `venvs/` に残り、最後に確かめた版に戻す command (`.venv` を向け直して restart する) も出す。unit と drop-in は新しい版のまま残る
+1. BlueZ と、依存の build に要るパッケージを apt で入れる
+2. `uv.lock` で固定した依存の venv を `/opt/switch2-controller-api/venvs/` の下に新しく作る。依存は `pyproject.toml` の index (`https://pypi.flatt.tech/simple/`) から取得する
+3. 新しい版を import でき、今の設定 (`/etc/switch2-controller-api.env`) を受け付けることを確かめる
+4. bluetoothd を plugin なしで起動する drop-in (`deploy/bluetooth-override.conf` を `/etc/systemd/system/bluetooth.service.d/switch2-controller-api.conf` に置く) と、API の systemd unit (`deploy/switch2-controller-api.service`) を入れる
+5. API を止めて `/opt/switch2-controller-api/.venv` (symlink) を新しい venv に向け直し、起動する
+6. API が `/api/health` に応え、5 秒後も起動し直さずに応えることを確かめてから、前の venv を消す
+
+API を止める (5) 前に失敗すると、稼働中の API はそのまま動き、新しい venv は消します (4 の後なら、drop-in と unit は新しい版になります)。止めた後に失敗すると (起動しない、bluetoothd を起動し直せない等)、unit の状態と journal を出し、前に確かめた版があれば、そこへ戻す command (`.venv` を向け直して restart する) も出します。前の venv は `venvs/` に残り、drop-in と unit は新しい版のまま残ります。手元の deploy を中断しても、接続先の deploy は続くことがあるので、結果は接続先の `/opt/switch2-controller-api/.venv/REVISION` と `systemctl status switch2-controller-api` で確かめます。
 
 API は `http://<host>:8000` で待ち受けます。Swagger UI は `/docs` です。
 

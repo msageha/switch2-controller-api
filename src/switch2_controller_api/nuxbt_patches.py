@@ -6,8 +6,7 @@ nuxbt は次の process で動く。
 - ペアリングを承認する agent: ``Nuxbt`` が fork する
 - command manager: ``Nuxbt`` が fork し、controller ごとの process を fork して Queue で入力を渡す
 - controller の process: Switch と Bluetooth で話す
-
-差し替えが fork した process にも引き継がれるよう、``Nuxbt`` を作る前に import する。
+- Manager: ``Nuxbt`` と command manager がそれぞれ起動し、controller の state を process の間で共有する
 
 controller の process は、nuxbt の controller の state に次の key を足し、API の process がそれを読む。
 
@@ -15,11 +14,13 @@ controller の process は、nuxbt の controller の state に次の key を足
 - ``connection``: 接続の番号。切断を検知するたびに 1 進む
 - ``player_number``: Switch が割り当てた player 番号 (1〜4)。接続している間だけ更新する
 - ``finished_input``: 最後に完了した macro の ID と、完了した時刻
+- ``first_connection``: 待ち受けで最初に接続を受けた Switch の address
 
 また、nuxbt が最初の接続でしか書かない ``last_connection`` (接続した Switch の address) を、待ち受けに戻った後の接続でも書く。
 """
 
 import atexit
+import errno
 import functools
 import logging
 import multiprocessing
@@ -150,6 +151,8 @@ class Nuxbt(nuxbt.nuxbt.Nuxbt):
         :raises ValueError: 使えるアダプタが無い
         :raises dbus.exceptions.DBusException: bluetoothd に問い合わせられない
         :raises RuntimeError: controller が initializing を抜ける前に command manager が終わった
+        :raises OSError | EOFError: controller の state を共有する Manager が終わった (command manager が終わると、
+            controller の state を持つ Manager も終わる)
         """
         # nuxbt はアダプタを D-Bus の既定の timeout (25 s) で探し、使っていないアダプタの set の先頭を使う。str の set の順は
         # process ごとに変わるので、ほかの問い合わせと同じく 2 s で打ち切る adapter_paths で探し、path の順の先頭を使う
@@ -255,7 +258,7 @@ nuxbt.nuxbt.run_agent_loop = _run_agent_loop
 # 保留中の呼び出しと接続が controller ごとに残り、fork した controller の process は前の controller が読み残した応答を
 # 引き継ぐ。ControllerServer は controller の process の中で作り、command manager は D-Bus に触れない。
 class _ControllerProcess:
-    """command manager で ControllerServer の代わりに作り、controller の process で ControllerServer を作って動かす。"""
+    """command manager で ControllerServer の代わりに作り、controller の process で _ControllerServer を作って動かす。"""
 
     # nuxbt の run() が例外で終わったときの例外。controller の process ごとに 1 つ (_describe_current_exception が残す)
     failure: BaseException | None = None
@@ -273,7 +276,7 @@ class _ControllerProcess:
 
     def run(self, reconnect_address: str | None = None) -> None:
         try:
-            server = nuxbt.controller.server.ControllerServer(
+            server = _ControllerServer(
                 self._controller_type, state=self._state, **self._kwargs
             )
         except Exception as e:
@@ -290,24 +293,6 @@ class _ControllerProcess:
 
 
 nuxbt.nuxbt.ControllerServer = _ControllerProcess
-
-# ControllerServer は、終了時に raw の HCI Reset を送る _on_exit を atexit に登録する。controller を外すたびに、kernel と
-# bluetoothd の知らない Reset がアダプタに届くので、作り終えたときも作る途中で失敗したときも登録を外す。
-_init_controller_server = nuxbt.controller.server.ControllerServer.__init__
-
-
-def _init_controller_server_without_exit_reset(
-    self: nuxbt.controller.server.ControllerServer, *args: object, **kwargs: object
-) -> None:
-    try:
-        _init_controller_server(self, *args, **kwargs)
-    finally:
-        atexit.unregister(self._on_exit)
-
-
-nuxbt.controller.server.ControllerServer.__init__ = (
-    _init_controller_server_without_exit_reset
-)
 
 
 # nuxbt の remove_controller は terminate だけで、controller ごとの Process と Queue を dict に残す。
@@ -359,10 +344,11 @@ nuxbt.nuxbt._ControllerManager.remove_controller = _remove_controller_and_close
 nuxbt.nuxbt._ControllerManager.shutdown = _shutdown_and_close
 
 # command manager の process で controller を作る。
-# - nuxbt は作る途中の例外 (fork の失敗) を捕まえないので、1 回の失敗で command manager が終わり、以後 controller を作れない。
-#   state を作った後の失敗なら、command manager を続けたまま controller を crashed にする (Controller は crashed を作り直す)。
-#   state を作る前の失敗 (Queue や state の dict を作れない) では、そのまま終わる (API は command manager が終わったのを
-#   見て、起動し直す)。
+# - nuxbt は作る途中の例外 (fork の失敗) を捕まえないので、1 回の失敗で command manager が終わり、API ごと起動し直す
+#   (ペアリングの待ち受けも終わる)。state を作った後の失敗なら、command manager を続けたまま controller を crashed にする
+#   (Controller は crashed を作り直す)。fork の失敗では CPython (3.13) が作った pipe を 4 本閉じずに残すので、失敗が続くと
+#   fd の上限で state を作る前の失敗になる。state を作る前の失敗 (Queue や state の dict を作れない) では、そのまま終わる
+#   (API は command manager が終わったのを見て、起動し直す)。
 # - controller の process は command manager の子なので、API の process からは is_alive() で見られない。signal (SIGKILL 等) で
 #   終わると nuxbt は state を書き換えず、connected 等のまま残るので、pid を state に残して API から生死を見る。
 # - nuxbt は controller を外す直前に clear を積むので、落ちた controller を外すと、feeder がそれを書く前に読む側を閉じることが
@@ -443,13 +429,8 @@ _traceback_with_summary.format_exc = _describe_current_exception
 nuxbt.controller.server.traceback = _traceback_with_summary
 
 
-# connect() は、HID の 2 本の L2CAP を interrupt channel・control channel の順に accept して handshake を終えるまで
-# state を connecting のままにし、accept した後の待ちに期限が無い。Controller は link key の無い相手の待ち受け
-# (connecting) を作り直さないので、Switch が接続を途中で止めると回復しない。1 本目の accept から期限を置き、過ぎたら
-# controller の process を終える (Controller は crashed として作り直す)。HID では Switch が control channel を先につなぐので、
-# 1 本目を accept した時点で 2 本ともつながっており、期限がかかるのは handshake の間になる。control channel だけをつないで
-# 止まった場合は accept が返らないので、期限はかからない。待ち受けの回数と accept した時刻は、connect() と reconnect() が
-# 使う socket の class を差し替えて残す。
+# connect() と reconnect() が使う socket の class。handshake の期限 (_ControllerServer.connection_reset_watchdog) のために、
+# 待ち受けの回数と、待ち受けで最初に accept した時刻を残す。
 # また connect() は OSError のたびに待ち受けを作り直すので、Bluetooth の socket を作れない (kernel が Bluetooth に
 # 対応していない、ネットワーク名前空間を分けたコンテナ) か、HID の PSM を bind できない (ほかの process が使っている、
 # capability が無い) と、state を connecting のまま間を置かずに繰り返す。どちらも OSError でない例外にして
@@ -473,9 +454,11 @@ class _HidSocket(socket.socket):
             # connect() はアダプタの address で bind できなければ BDADDR_ANY で bind し直す。その失敗だけを変える
             if address[0] != socket.BDADDR_ANY:
                 raise
-            # nuxbt は 2 本を順に bind し直すので、先に bind した socket の再 bind が失敗することもある。どの PSM の
-            # 失敗かはここでは決まらないので、2 本の PSM を挙げる
-            raise RuntimeError("cannot bind the HID L2CAP PSMs 17 and 19") from e
+            # nuxbt は 2 本を順に bind し直すので、先に bind できた socket の再 bind が EBADFD で失敗することもある。
+            # そのときは、bind し直す前の失敗 (もう 1 本の PSM が使われている等) を原因にする。どの PSM の失敗かは
+            # ここでは決まらないので、2 本の PSM を挙げる
+            cause = e.__context__ if e.errno == errno.EBADFD and e.__context__ else e
+            raise RuntimeError("cannot bind the HID L2CAP PSMs 17 and 19") from cause
 
     def listen(self, *args: int) -> None:
         super().listen(*args)
@@ -494,83 +477,74 @@ vars(_socket_with_hid_socket).update(vars(socket))
 _socket_with_hid_socket.socket = _HidSocket
 nuxbt.controller.server.socket = _socket_with_hid_socket
 
-_connection_reset_watchdog = (
-    nuxbt.controller.server.ControllerServer.connection_reset_watchdog
-)
 
+class _ControllerServer(nuxbt.controller.server.ControllerServer):
+    """controller の process で動かす nuxbt の ControllerServer。_ControllerProcess が作る。"""
 
-def _connection_reset_watchdog_with_handshake_deadline(
-    self: nuxbt.controller.server.ControllerServer,
-) -> None:
-    # connect() は 2 本の listen の後、accept の前にこの thread を起動する。元の watchdog は 2 本を accept するまで
-    # 回り続けるので、別の thread で動かす
-    listening = _HidSocket.listen_count
-    connection = getattr(self.input, "_connection", 0)
-    threading.Thread(
-        target=_connection_reset_watchdog, args=(self,), daemon=True
-    ).start()
-    while (accepted_at := _HidSocket.first_accepted_at) is None:
-        # 待ち受けを作り直した後 (handshake が例外で終わった) なら、次の待ち受けの thread が見る
-        if _HidSocket.listen_count != listening:
-            return
-        time.sleep(1)
-    time.sleep(max(0.0, accepted_at + _HANDSHAKE_TIMEOUT - time.monotonic()))
-    # 待ち受けを作り直したか (listen の回数が進む)、接続を終えた後に切断された (connecting を書く前に接続の番号が進む) なら、
-    # 次の待ち受けの thread が見る
-    if (
-        self.state["state"] == "connecting"
-        and _HidSocket.listen_count == listening
-        and getattr(self.input, "_connection", 0) == connection
-    ):
-        self.state["errors"] = (
-            f"the Switch connected, but the connection did not finish within {_HANDSHAKE_TIMEOUT:.0f}s"
-        )
-        # controller の process は command manager から SIGTERM を sys.exit にする handler を引き継ぐので、
-        # main thread の finally が Bluetooth の lock を戻してから終わる
-        os.kill(os.getpid(), signal.SIGTERM)
+    def __init__(self, *args: object, **kwargs: object) -> None:
+        # ControllerServer は、終了時に raw の HCI Reset を送る _on_exit を atexit に登録する。controller を外すたびに、
+        # kernel と bluetoothd の知らない Reset がアダプタに届くので、作り終えたときも作る途中で失敗したときも登録を外す
+        try:
+            super().__init__(*args, **kwargs)
+        finally:
+            atexit.unregister(self._on_exit)
 
+    # connect() は、HID の 2 本の L2CAP を interrupt channel・control channel の順に accept して handshake を終えるまで
+    # state を connecting のままにし、accept した後の待ちに期限が無い。Controller は link key の無い相手の待ち受け
+    # (connecting) を作り直さないので、Switch が接続を途中で止めると回復しない。1 本目の accept から期限を置き、過ぎたら
+    # controller の process を終える (Controller は crashed として作り直す)。HID では Switch が control channel を先に
+    # つなぐので、1 本目を accept した時点で 2 本ともつながっており、期限がかかるのは handshake の間になる。control channel
+    # だけをつないで止まった場合は accept が返らないので、期限はかからない。
+    def connection_reset_watchdog(self) -> None:
+        # connect() は 2 本の listen の後、accept の前にこの thread を起動する。元の watchdog は 2 本を accept するまで
+        # 回り続けるので、別の thread で動かす
+        listening = _HidSocket.listen_count
+        connection = getattr(self.input, "_connection", 0)
+        threading.Thread(target=super().connection_reset_watchdog, daemon=True).start()
+        while (accepted_at := _HidSocket.first_accepted_at) is None:
+            # 待ち受けを作り直した後 (handshake が例外で終わった) なら、次の待ち受けの thread が見る
+            if _HidSocket.listen_count != listening:
+                return
+            time.sleep(1)
+        time.sleep(max(0.0, accepted_at + _HANDSHAKE_TIMEOUT - time.monotonic()))
+        # 待ち受けを作り直したか (listen の回数が進む)、接続を終えた後に切断された (connecting を書く前に接続の番号が進む)
+        # なら、次の待ち受けの thread が見る
+        if (
+            self.state["state"] == "connecting"
+            and _HidSocket.listen_count == listening
+            and getattr(self.input, "_connection", 0) == connection
+        ):
+            self.state["errors"] = (
+                f"the Switch connected, but the connection did not finish within {_HANDSHAKE_TIMEOUT:.0f}s"
+            )
+            # controller の process は command manager から SIGTERM を sys.exit にする handler を引き継ぐので、
+            # main thread の finally が Bluetooth の lock を戻してから終わる
+            os.kill(os.getpid(), signal.SIGTERM)
 
-nuxbt.controller.server.ControllerServer.connection_reset_watchdog = (
-    _connection_reset_watchdog_with_handshake_deadline
-)
+    # 切断の前の入力を再接続の後に実行しないよう、切断を検知したら接続の番号を進めて解析済みの入力を捨て、番号の違う入力を
+    # 捨てる (input_for_connection)。
+    def save_connection(
+        self, error: OSError, state: object = None
+    ) -> tuple[socket.socket, socket.socket]:
+        # 番号と reconnecting を 1 回で書き、API が新しい番号と connected を同時に読んで、切断の後の入力を新しい番号で
+        # 受け付けることが無いようにする
+        self.input._connection = getattr(self.input, "_connection", 0) + 1
+        self.state.update(state="reconnecting", connection=self.input._connection)
+        self.input.clear_macros()
+        return super().save_connection(error, state)
 
-# 切断の前の入力を再接続の後に実行しないよう、controller の process は切断を検知したら接続の番号を進めて解析済みの入力を捨て、
-# 番号の違う入力を捨てる (input_for_connection)。
-_save_connection = nuxbt.controller.server.ControllerServer.save_connection
+    # save_connection は、再接続できずに待ち受け (connect) へ移った後、前と別の Switch の接続も受ける。nuxbt は最初の接続
+    # でしか接続先を state に書かず、この経路では connected を書いてから接続先を決めるので、API が対象と別の Switch を
+    # 見分けられるよう、待ち受けで接続を受けたら connected より先に書く (API が connected と前の接続先を同時に読まない
+    # ように)。最初に接続を受けた Switch も別に残す。API が state を読む前に、その Switch の切断と別の Switch の接続が
+    # 続いても、ペアリングで再接続の対象にする Switch が替わらないようにするため
+    def connect(self) -> tuple[socket.socket, socket.socket]:
+        interrupt_channel, control_channel = super().connect()
+        peer = interrupt_channel.getpeername()[0]
+        self.state.setdefault("first_connection", peer)
+        self.state["last_connection"] = peer
+        return interrupt_channel, control_channel
 
-
-def _save_connection_without_stale_input(
-    self: nuxbt.controller.server.ControllerServer,
-    error: OSError,
-    state: object = None,
-) -> tuple[socket.socket, socket.socket]:
-    # 番号と reconnecting を 1 回で書き、API が新しい番号と connected を同時に読んで、切断の後の入力を新しい番号で
-    # 受け付けることが無いようにする
-    self.input._connection = getattr(self.input, "_connection", 0) + 1
-    self.state.update(state="reconnecting", connection=self.input._connection)
-    self.input.clear_macros()
-    return _save_connection(self, error, state)
-
-
-nuxbt.controller.server.ControllerServer.save_connection = (
-    _save_connection_without_stale_input
-)
-
-# save_connection は、再接続できずに待ち受け (connect) へ移った後、前と別の Switch の接続も受ける。nuxbt は最初の接続でしか
-# 接続先を state に書かず、この経路では connected を書いてから接続先を決めるので、API が対象と別の Switch を見分けられるよう、
-# 待ち受けで接続を受けたら connected より先に書く (API が connected と前の接続先を同時に読まないように)
-_connect = nuxbt.controller.server.ControllerServer.connect
-
-
-def _connect_and_record_peer(
-    self: nuxbt.controller.server.ControllerServer,
-) -> tuple[socket.socket, socket.socket]:
-    interrupt_channel, control_channel = _connect(self)
-    self.state["last_connection"] = interrupt_channel.getpeername()[0]
-    return interrupt_channel, control_channel
-
-
-nuxbt.controller.server.ControllerServer.connect = _connect_and_record_peer
 
 # nuxbt の左スティックの変換表は、nuxbt 自身が SPI 0x603D で返す工場の較正値 (中心から右・上への幅が 1466・1583、
 # 中心が 2159・1916、左・下への幅が 1517・1465) と、正負の幅が入れ替わっている。
