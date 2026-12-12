@@ -301,7 +301,7 @@ nuxbt.nuxbt.ControllerServer = _ControllerProcess
 # 引くことは無い。command manager が終わるとき (shutdown) も、残った controller を同じ手順で閉じる。閉じないと、終了時に
 # CPython が Queue の feeder thread を待ち、command manager が終わらない。
 def _close_controller(self: nuxbt.nuxbt._ControllerManager, index: int) -> None:
-    # 作る途中で失敗した controller には process が無い (_create_controller_or_mark_crashed)
+    # 作る途中で失敗した controller には process が無い (_create_controller_with_pid_and_quiet_queue)
     process = self._children.pop(index, None)
     if process is not None:
         process.terminate()
@@ -344,11 +344,10 @@ nuxbt.nuxbt._ControllerManager.remove_controller = _remove_controller_and_close
 nuxbt.nuxbt._ControllerManager.shutdown = _shutdown_and_close
 
 # command manager の process で controller を作る。
-# - nuxbt は作る途中の例外 (fork の失敗) を捕まえないので、1 回の失敗で command manager が終わり、API ごと起動し直す
-#   (ペアリングの待ち受けも終わる)。state を作った後の失敗なら、command manager を続けたまま controller を crashed にする
-#   (Controller は crashed を作り直す)。fork の失敗では CPython (3.13) が作った pipe を 4 本閉じずに残すので、失敗が続くと
-#   fd の上限で state を作る前の失敗になる。state を作る前の失敗 (Queue や state の dict を作れない) では、そのまま終わる
-#   (API は command manager が終わったのを見て、起動し直す)。
+# - 作る途中の例外 (fork の失敗、fd の不足) では、nuxbt のとおり command manager を終わらせる。API は command manager が
+#   終わったのを見て終わり、systemd が起動し直す。捕まえて続けると、fork の失敗のたびに CPython (3.13) が作った pipe を 4 本
+#   閉じずに残し、fd の上限に達した後は作成がすべて失敗したまま戻らない。起動していない process は、終わるときの shutdown が
+#   terminate できないので外してから終わる。
 # - controller の process は command manager の子なので、API の process からは is_alive() で見られない。signal (SIGKILL 等) で
 #   終わると nuxbt は state を書き換えず、connected 等のまま残るので、pid を state に残して API から生死を見る。
 # - nuxbt は controller を外す直前に clear を積むので、落ちた controller を外すと、feeder がそれを書く前に読む側を閉じることが
@@ -357,24 +356,25 @@ nuxbt.nuxbt._ControllerManager.shutdown = _shutdown_and_close
 _create_controller = nuxbt.nuxbt._ControllerManager.create_controller
 
 
-def _create_controller_or_mark_crashed(
+def _create_controller_with_pid_and_quiet_queue(
     self: nuxbt.nuxbt._ControllerManager, index: int, *args: object, **kwargs: object
 ) -> None:
     try:
         _create_controller(self, index, *args, **kwargs)
-    except Exception as e:
-        if index not in self.state:
-            raise
-        logger.exception("cannot create controller %d", index)
-        # 起動していない process は外し、Queue は remove_controller が閉じる
+    except BaseException:
+        # nuxbt の command manager は、終わるときに例外を sys.exit(0) で置き換えるので、理由はここで残す
+        logger.exception(
+            "cannot create controller %d; ending the command manager", index
+        )
         self._children.pop(index, None)
-        self.state[index].update(state="crashed", errors=_describe_exception(e))
-    else:
-        self.state[index]["pid"] = self._children[index].pid
+        raise
+    self.state[index]["pid"] = self._children[index].pid
     self._controller_queues[index]._ignore_epipe = True
 
 
-nuxbt.nuxbt._ControllerManager.create_controller = _create_controller_or_mark_crashed
+nuxbt.nuxbt._ControllerManager.create_controller = (
+    _create_controller_with_pid_and_quiet_queue
+)
 
 
 # controller の process は、接続を待つ間の watchdog を daemon でない thread で動かす。remove_controller の SIGTERM で
