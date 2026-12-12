@@ -83,7 +83,7 @@ CYCLES_PER_SECOND = 132
 
 _BUTTON_NAMES = frozenset(_BUTTON_TOKENS.values())
 _STICK_INPUT = re.compile(r"[LR]_STICK@[+-](?:0[0-9]{2}|100)[+-](?:0[0-9]{2}|100)")
-# 秒数の小数は 3 桁まで。report を送る周期 (約 7.6 ms) より細かい値は効かず、桁を許すと展開した macro がその分だけ長くなる
+# 秒数の小数は 3 桁まで。nuxbt が入力を進める周期 (約 7.6 ms) より細かい値は効かず、桁を許すと展開した macro がその分だけ長くなる
 _SECONDS = re.compile(r"([0-9]+(?:\.[0-9]{1,3})?)s")
 _LOOP_COUNT = re.compile(r"[0-9]{1,5}")
 # LF のほかに改行として扱われうる文字。コメントの中にあると、後ろが別の行に見えたまま捨てられるので、どの行でも拒否する
@@ -318,7 +318,8 @@ def _count_cycles(nodes: Iterable[_Node]) -> int:
 def _step_cycles(seconds: Decimal) -> int:
     # nuxbt は行を始めた周期から周期ごとに経過を見て、秒数を超えたのを見た次の周期で次の行 (次の macro) を始める。
     # 0 秒の行は始めた周期で超える。経過は周期の中で読むので、秒数が周期の倍数に近いと 1 周期早く超えることがあり、
-    # 多い方で数える
+    # 多い方で数える。周期が揺れると (経過を読む時刻のずれ、大きな macro の解析)、1 行につき 1 周期まで長くかかりうるが、
+    # 見込みは完了の報告のたびに正すので、多めには数えない
     if seconds == 0:
         return 1
     return math.floor(seconds * CYCLES_PER_SECOND) + 2

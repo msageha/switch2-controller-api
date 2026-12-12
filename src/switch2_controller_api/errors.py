@@ -2,6 +2,10 @@ class NotConnectedError(RuntimeError):
     pass
 
 
+class AlreadyConnectedError(RuntimeError):
+    """Switch に接続していて、接続し直すと、link key が無いので Switch から接続してくるまで戻らない。"""
+
+
 class AdapterUnavailableError(RuntimeError):
     pass
 

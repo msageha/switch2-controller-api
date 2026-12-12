@@ -12,10 +12,12 @@ from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
+from switch2_controller_api import systemd
 from switch2_controller_api.api import router
 from switch2_controller_api.controller import Controller
 from switch2_controller_api.errors import (
     AdapterUnavailableError,
+    AlreadyConnectedError,
     InputBacklogError,
     NotConnectedError,
 )
@@ -34,10 +36,15 @@ _SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
     controller = Controller(
-        switch_address=settings.switch_address, retry_interval=settings.retry_interval
+        switch_address=settings.switch_address,
+        retry_interval=settings.retry_interval,
+        state_directory=settings.state_directory,
     )
     controller.start()
     app.state.controller = controller
+    # unit の Type=notify に起動を終えたことを伝える。uvicorn は lifespan の startup の後に listen するので、listen の
+    # 直前になる (listen できたかは deploy/install.sh が HTTP で確かめる)
+    systemd.notify("READY=1")
     try:
         yield
     finally:
@@ -49,6 +56,10 @@ app = FastAPI(
     description="Bluetooth で Pro Controller を模し、Nintendo Switch 2 に入力を送る API。",
     lifespan=lifespan,
     max_body_size=_MAX_BODY_SIZE,
+    # この API は OpenTelemetry を使わない。FastAPI の組み込みの計測は、有効だと要求ごとに opentelemetry-api の trace・
+    # metrics・logs を呼び、その版との組み合わせによって全要求が失敗しうるので切る。切っても FastAPI は要求ごとに
+    # opentelemetry の context を読むので、版の組み合わせの不具合はテストが要求を送って見つける
+    telemetry={"tracing": False, "metrics": False, "logs": False},
 )
 app.include_router(router)
 
@@ -59,7 +70,13 @@ async def reject_cross_site_and_oversized_requests(
 ) -> Response:
     # DNS rebinding では、ブラウザは攻撃者の名前を Host に入れ、攻撃者のページと同じ origin として API に送る。
     # IP アドレスは攻撃者の持つ名前になりえないので、名前は設定したものだけを受け付ける
-    if not _is_allowed_host(request.headers.get("host", "")):
+    host_name = _host_name(request.headers.get("host", ""))
+    if host_name is None:
+        return JSONResponse(
+            status_code=400,
+            content={"detail": "the Host header is missing or unreadable"},
+        )
+    if not _is_allowed_host_name(host_name):
         return JSONResponse(
             status_code=400,
             content={"detail": "host name is not allowed; add it to ALLOWED_HOSTS"},
@@ -81,8 +98,8 @@ async def reject_cross_site_and_oversized_requests(
     return await call_next(request)
 
 
-def _is_allowed_host(host: str) -> bool:
-    """Host header のホスト名が、IP アドレス・localhost・ALLOWED_HOSTS のどれかか。
+def _host_name(host: str) -> str | None:
+    """Host header のホスト名 (小文字、末尾の dot を除く)。読めなければ None。
 
     request.url は読めない Host を接続を受けた address に置き換えるので、header を直に読む。
     """
@@ -90,14 +107,21 @@ def _is_allowed_host(host: str) -> bool:
         authority = urlsplit(f"//{host}")
         hostname, _ = authority.hostname, authority.port
     except ValueError:
-        # 閉じていない IPv6 の括弧、数字でない・範囲外の port など、読めない Host
-        return False
-    if hostname is None:
-        return False
-    if hostname == "localhost" or hostname in settings.allowed_hosts:
+        # 閉じていない IPv6 の括弧、数字でない・範囲外の port など
+        return None
+    # Host は host と port だけを書く (RFC 9110 7.2)。userinfo・path・query・fragment を含む値は読めない Host とする
+    if authority.netloc != host or "@" in host:
+        return None
+    # 末尾の dot は、同じ名前を DNS の完全な名前 (FQDN) で書いたもの
+    return (hostname or "").removesuffix(".") or None
+
+
+def _is_allowed_host_name(name: str) -> bool:
+    """ホスト名が、IP アドレス・localhost・ALLOWED_HOSTS のどれかか。"""
+    if name == "localhost" or name in settings.allowed_hosts:
         return True
     try:
-        ipaddress.ip_address(hostname)
+        ipaddress.ip_address(name)
     except ValueError:
         return False
     return True
@@ -128,7 +152,10 @@ async def invalid_request(_: Request, exc: RequestValidationError) -> JSONRespon
 
 
 @app.exception_handler(NotConnectedError)
-async def not_connected(_: Request, exc: NotConnectedError) -> JSONResponse:
+@app.exception_handler(AlreadyConnectedError)
+async def connection_conflict(
+    _: Request, exc: NotConnectedError | AlreadyConnectedError
+) -> JSONResponse:
     return JSONResponse(status_code=409, content={"detail": str(exc)})
 
 

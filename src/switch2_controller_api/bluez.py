@@ -14,7 +14,7 @@ logger = logging.getLogger(__name__)
 _ADAPTER_INTERFACE = "org.bluez.Adapter1"
 _DEVICE_INTERFACE = "org.bluez.Device1"
 # bluetoothd は通常すぐ応答する。応答しないときに D-Bus の既定 (25 秒) まで待つと、/api/status の応答と、lock を持ったまま
-# 行う再接続の判断がその間止まる
+# 行う問い合わせ (再接続の判断、controller を作るときのアダプタの検索) がその間止まる
 _CALL_TIMEOUT = 2.0
 
 type _Objects = dict[str, dict[str, dict[str, object]]]
@@ -32,14 +32,31 @@ def _objects() -> _Objects:
     """BlueZ の D-Bus の object の path と、interface ごとの property。"""
     bus = dbus.SystemBus(private=True)
     try:
-        # introspect すると、bluetoothd が応答しないときに Introspect と GetManagedObjects の 2 回分 timeout まで待つ
-        manager = dbus.Interface(
-            bus.get_object(SERVICE_NAME, "/", introspect=False),
+        # proxy は作らない。proxy は bluetoothd の名前の持ち主を問い合わせ (bluetoothd が起動し直している間は、その起動を
+        # 待つ)、introspection も求めるので、それぞれ D-Bus の既定の timeout まで待ちうる
+        return bus.call_blocking(
+            SERVICE_NAME,
+            "/",
             "org.freedesktop.DBus.ObjectManager",
+            "GetManagedObjects",
+            "",
+            (),
+            timeout=_CALL_TIMEOUT,
         )
-        return manager.GetManagedObjects(timeout=_CALL_TIMEOUT)
     finally:
         bus.close()
+
+
+def adapter_paths() -> list[str]:
+    """BlueZ が持つアダプタの D-Bus の path。
+
+    :raises dbus.exceptions.DBusException: bluetoothd に問い合わせられない
+    """
+    return [
+        str(path)
+        for path, interfaces in _objects().items()
+        if _ADAPTER_INTERFACE in interfaces
+    ]
 
 
 def _find_device(objects: _Objects, address: str) -> dict[str, object] | None:
