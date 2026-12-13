@@ -76,7 +76,9 @@ class Clock:
     """Controller が使う ``time`` (``monotonic`` と ``sleep``)。テストが進めたときと、Controller が sleep したときだけ進む。"""
 
     def __init__(self) -> None:
-        self._now = time.monotonic()
+        # 実時間の monotonic から始めると、時刻と経過時間が浮動小数点の丸めで整数の秒からずれ、再試行の時刻の境界で比べられ
+        # ないことがある。0 から始めると、整数の秒を足した時刻もその差も丸められない
+        self._now = 0.0
 
     def monotonic(self) -> float:
         return self._now
