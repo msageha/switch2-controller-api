@@ -1,4 +1,5 @@
-"""/api/macro の macro の書式 (README「入力」): 受け付けた macro が、書いたとおりの入力と秒数で実行されること。
+"""
+/api/macro の macro の書式 (README「入力」): 受け付けた macro が、書いたとおりの入力と秒数で実行されること。
 
 実行される行は、nuxbt に届いた入力を、controller の process と同じく nuxbt の parser で展開して確かめる。
 """
@@ -6,7 +7,8 @@
 import json
 
 import pytest
-from support import ApiClient, Switches, executed_steps
+
+from tests.support import ApiClient, Switches, executed_steps
 
 A = frozenset({"A"})
 RELEASED = frozenset()
@@ -64,6 +66,7 @@ def _nested_loops(depth: int) -> str:
     ],
 )
 def test_macro_runs_the_written_inputs_for_the_written_seconds(
+    *,
     connected: ApiClient,
     switches: Switches,
     macro: str,
@@ -88,7 +91,7 @@ def test_macro_runs_the_written_inputs_for_the_written_seconds(
         ),
     ],
 )
-def test_macro_at_the_limits_is_accepted(connected: ApiClient, macro: str) -> None:
+def test_macro_at_the_limits_is_accepted(*, connected: ApiClient, macro: str) -> None:
     # ASCII 以外の文字を escape して送る (json.dumps の既定)
     response = connected.post(
         "/api/macro",
@@ -117,7 +120,7 @@ def test_macro_at_the_limits_is_accepted(connected: ApiClient, macro: str) -> No
     ],
 )
 def test_macro_with_an_error_in_a_line_returns_422_with_the_line_number(
-    connected: ApiClient, switches: Switches, macro: str, line: int
+    *, connected: ApiClient, switches: Switches, macro: str, line: int
 ) -> None:
     sent_before = len(switches.sent)
     response = connected.post("/api/macro", json={"macro": macro})
@@ -138,6 +141,6 @@ def test_macro_with_an_error_in_a_line_returns_422_with_the_line_number(
     ],
 )
 def test_macro_without_steps_or_over_the_limits_returns_422(
-    connected: ApiClient, macro: str
+    *, connected: ApiClient, macro: str
 ) -> None:
     assert connected.post("/api/macro", json={"macro": macro}).status_code == 422

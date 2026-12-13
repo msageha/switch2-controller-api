@@ -3,13 +3,14 @@
 from collections.abc import AsyncIterator
 
 import pytest
-from support import BASE_URL, StartApi, Switches
+
+from tests.support import BASE_URL, StartApi, Switches
 
 ALLOWED_NAME = "switch2.local"
 
 
 def test_health_answers_without_touching_bluetooth(
-    api: StartApi, switches: Switches
+    *, api: StartApi, switches: Switches
 ) -> None:
     with api() as client:
         connections = switches.bus_connections
@@ -55,7 +56,7 @@ def test_swagger_ui_and_the_openapi_schema_of_every_endpoint_are_served(
     ],
 )
 def test_request_with_ip_address_localhost_or_allowed_name_is_served(
-    api: StartApi, host: str
+    *, api: StartApi, host: str
 ) -> None:
     with api(allowed_hosts=frozenset({ALLOWED_NAME})) as client:
         response = client.get("/api/health", headers={"Host": host})
@@ -76,7 +77,7 @@ def test_request_with_ip_address_localhost_or_allowed_name_is_served(
     ],
 )
 def test_request_with_other_or_unreadable_host_is_rejected(
-    api: StartApi, host: str
+    *, api: StartApi, host: str
 ) -> None:
     with api(allowed_hosts=frozenset({ALLOWED_NAME})) as client:
         response = client.get("/api/health", headers={"Host": host})
@@ -94,7 +95,7 @@ def test_request_with_other_or_unreadable_host_is_rejected(
     ],
 )
 def test_post_from_another_origin_is_rejected_without_effect(
-    api: StartApi, switches: Switches, origin: str
+    *, api: StartApi, switches: Switches, origin: str
 ) -> None:
     with api() as client:
         response = client.post("/api/pair", headers={"Origin": origin})
@@ -104,7 +105,7 @@ def test_post_from_another_origin_is_rejected_without_effect(
 
 @pytest.mark.parametrize("origin", [None, BASE_URL])
 def test_post_from_the_api_origin_or_without_origin_is_served(
-    api: StartApi, switches: Switches, origin: str | None
+    *, api: StartApi, switches: Switches, origin: str | None
 ) -> None:
     headers = {} if origin is None else {"Origin": origin}
     with api() as client:
@@ -120,7 +121,7 @@ async def _chunks(size: int) -> AsyncIterator[bytes]:
 
 @pytest.mark.parametrize("framing", ["content-length", "chunked"])
 def test_body_over_one_mebibyte_is_rejected_without_effect(
-    api: StartApi, switches: Switches, framing: str
+    *, api: StartApi, switches: Switches, framing: str
 ) -> None:
     size = 1024 * 1024 + 1024
     body = b"x" * size if framing == "content-length" else _chunks(size)

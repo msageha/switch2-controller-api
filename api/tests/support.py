@@ -1,4 +1,5 @@
-"""テストが使う偽物と補助関数 (fixture は conftest.py)。
+"""
+テストが使う偽物と補助関数 (fixture は conftest.py)。
 
 Bluetooth の向こう側は、テストから制御できないので境界で偽物にする。
 
@@ -18,11 +19,11 @@ import asyncio
 import errno
 import threading
 import time
-from collections.abc import Callable, Iterator, MutableMapping
+from collections.abc import AsyncIterator, Callable, Iterator, MutableMapping
 from contextlib import AbstractContextManager
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol, cast, override
 
 import dbus.exceptions
 import httpx
@@ -51,11 +52,21 @@ _DBUS_DEFAULT_TIMEOUT = 25.0
 _GIVE_UP_AFTER = 5.0
 _GAVE_UP = "the test gave up waiting"
 
-# controller の process の state (nuxbt の state の dict) を作る関数。引数は、nuxbt の共有の state・controller の index・
-# すぐに再接続か待ち受けを始める controller の state
-type _StartController = Callable[
-    [MutableMapping[int, dict[str, object]], int, dict[str, object]], None
-]
+
+class _StartController(Protocol):
+    """
+    controller の process の state (nuxbt の state の dict) を作る関数。
+
+    引数は、nuxbt の共有の state・controller の index・すぐに再接続か待ち受けを始める controller の state。
+    """
+
+    def __call__(
+        self,
+        *,
+        states: MutableMapping[int, dict[str, object]],
+        index: int,
+        state: dict[str, object],
+    ) -> None: ...
 
 
 class Clock:
@@ -117,12 +128,14 @@ class Switches:
         self._controller_state()["pid"] = _NO_PROCESS
 
     def next_controller_fails(self, error: str) -> None:
-        """次に作る controller の process は、作る途中で例外で終わり、理由として ``error`` を残す。
+        """
+        次に作る controller の process は、作る途中で例外で終わり、理由として ``error`` を残す。
 
         nuxbt の run() が例外で終わるときと同じく、crashed と理由を別々に書く。
         """
 
         def start(
+            *,
             states: MutableMapping[int, dict[str, object]],
             index: int,
             state: dict[str, object],
@@ -136,10 +149,13 @@ class Switches:
         self.next_start = start
 
     def next_controller_connects_while_initializing(self, address: str) -> None:
-        """次に作る controller の process は、initializing から reconnecting を経ずに ``address`` の Switch へ接続する
-        (API が reconnecting を見る前に接続を終えた場合)。"""
+        """
+        次に作る controller の process は、initializing から reconnecting を経ずに ``address`` の Switch へ接続する
+        (API が reconnecting を見る前に接続を終えた場合)。
+        """
 
         def start(
+            *,
             states: MutableMapping[int, dict[str, object]],
             index: int,
             state: dict[str, object],
@@ -162,6 +178,7 @@ class Switches:
         """次に作る controller の process は、initializing のまま signal で終わる (nuxbt は state を書き換えない)。"""
 
         def start(
+            *,
             states: MutableMapping[int, dict[str, object]],
             index: int,
             state: dict[str, object],
@@ -176,6 +193,7 @@ class Switches:
         """nuxbt の command manager は、次の controller の state を作る前に終わる。"""
 
         def start(
+            *,
             states: MutableMapping[int, dict[str, object]],
             index: int,
             state: dict[str, object],
@@ -209,25 +227,31 @@ class Switches:
     def _controller_state(self) -> dict[str, object]:
         assert self.nuxbt is not None
         assert self.nuxbt.state, "no controller exists"
-        return self.nuxbt.state[max(self.nuxbt.state)]
+        return cast("dict[str, object]", self.nuxbt.state[max(self.nuxbt.state)])
 
 
 class FakeNuxbt(Nuxbt):
     """process を起動しない ``Nuxbt``。command manager への命令は ``_CommandManager`` が受け取る。"""
 
+    # 常駐の process (command manager・agent・共有の state を持つ Manager) の偽物
+    controllers: "FakeProcess"
+    agent_process: "FakeProcess"
+    manager_state: "FakeSharedState"
+
     def __init__(self, switches: Switches) -> None:
         # 本物の __init__ は command manager・agent・Manager の process を起動するので呼ばず、API の process の nuxbt が
         # 使う属性だけを用意する。常駐の process は、テストが alive を False にすると終わったことになる
         self._switches = switches
-        self.manager_state = _SharedState()
-        self.task_queue = _CommandManager(switches, self.manager_state)
+        self.manager_state = FakeSharedState()
+        self.task_queue = _CommandManager(switches, state=self.manager_state)
         self._controller_lock = threading.Lock()
         self._controller_counter = 0
         self._adapters_in_use: dict[str, int] = {}
         self._controller_adapter_lookup: dict[int, str] = {}
-        self.controllers = _Process()
-        self.agent_process = _Process()
+        self.controllers = FakeProcess()
+        self.agent_process = FakeProcess()
 
+    @override
     def wait_for_agent(self) -> None:
         """agent の process も起動しないので、BlueZ への登録を終えたものとして扱う。登録の前に終わる agent は、本物と同じく待つ。"""
         if self._switches.agent_exits_before_registering:
@@ -235,9 +259,11 @@ class FakeNuxbt(Nuxbt):
             super().wait_for_agent()
 
 
-class _SharedState(MutableMapping[int, dict[str, object]]):
-    """共有の state を持つ Manager の dict の偽物。alive を False にすると、Manager の process が終わった後と同じく、
-    どの要求も失敗する。"""
+class FakeSharedState(MutableMapping[int, dict[str, object]]):
+    """
+    共有の state を持つ Manager の dict の偽物。alive を False にすると、Manager の process が終わった後と同じく、
+    どの要求も失敗する。
+    """
 
     def __init__(self) -> None:
         self.alive = True
@@ -248,18 +274,23 @@ class _SharedState(MutableMapping[int, dict[str, object]]):
             raise BrokenPipeError(errno.EPIPE, "the state manager exited")
         return self._data
 
+    @override
     def __getitem__(self, index: int) -> dict[str, object]:
         return self._reach()[index]
 
+    @override
     def __setitem__(self, index: int, value: dict[str, object]) -> None:
         self._reach()[index] = value
 
+    @override
     def __delitem__(self, index: int) -> None:
         del self._reach()[index]
 
+    @override
     def __iter__(self) -> Iterator[int]:
         return iter(self._reach())
 
+    @override
     def __len__(self) -> int:
         return len(self._reach())
 
@@ -268,7 +299,7 @@ class _CommandManager:
     """nuxbt の command manager と controller の process の偽物。nuxbt が送った命令を、届いたときに実行する。"""
 
     def __init__(
-        self, switches: Switches, state: MutableMapping[int, dict[str, object]]
+        self, switches: Switches, *, state: MutableMapping[int, dict[str, object]]
     ) -> None:
         self._switches = switches
         self._state = state
@@ -291,7 +322,7 @@ class _CommandManager:
                 if start is None:
                     self._state[index] = state
                 else:
-                    start(self._state, index, state)
+                    start(states=self._state, index=index, state=state)
             case NuxbtCommands.INPUT_MACRO:
                 self._switches.sent.append(arguments["macro"])
             case NuxbtCommands.REMOVE_CONTROLLER:
@@ -300,7 +331,7 @@ class _CommandManager:
                 raise NotImplementedError(command)
 
 
-class _Process:
+class FakeProcess:
     def __init__(self) -> None:
         self.alive = True
 
@@ -313,8 +344,10 @@ _NO_PROCESS = int(Path("/proc/sys/kernel/pid_max").read_text())
 
 
 def _crash_later(state: dict[str, object]) -> None:
-    """API が controller を作り終えるのを待ち続ける退行でもテストが止まらないよう、少し後に controller を crashed にする
-    (crashed になれば、nuxbt の元の待ちも終わる)。"""
+    """
+    API が controller を作り終えるのを待ち続ける退行でもテストが止まらないよう、少し後に controller を crashed にする
+    (crashed になれば、nuxbt の元の待ちも終わる)。
+    """
     timer = threading.Timer(
         _GIVE_UP_AFTER, state.update, kwargs={"state": "crashed", "errors": _GAVE_UP}
     )
@@ -342,16 +375,17 @@ class FakeManagement:
     def __init__(self, switches: Switches) -> None:
         self._switches = switches
 
-    def disconnect(self, _adapter_index: int, address: str) -> None:
+    def disconnect(self, _adapter_index: int, *, address: str) -> None:
         if address in self._switches.devices:
             self._switches.devices[address]["Connected"] = False
 
-    def load_link_key(self, _adapter_index: int, _address: str, _key: LinkKey) -> None:
+    def load_link_key(self, _adapter_index: int, *, address: str, key: LinkKey) -> None:
         pass
 
 
 class FakeBus:
-    """``dbus.SystemBus`` の偽物。ObjectManager の GetManagedObjects に、``Switches`` の BlueZ の状態を返す。
+    """
+    ``dbus.SystemBus`` の偽物。ObjectManager の GetManagedObjects に、``Switches`` の BlueZ の状態を返す。
 
     bluetoothd が応答しないときは dbus-python と同じく、呼び出しは timeout まで待ってから失敗する。
     """
@@ -364,7 +398,7 @@ class FakeBus:
             )
         self._switches = switches
 
-    def call_blocking(
+    def call_blocking(  # noqa: PLR0917 - 偽物にする dbus-python の method の呼び出し規約
         self,
         _bus_name: str,
         _object_path: str,
@@ -387,7 +421,8 @@ class FakeBus:
 
 
 class ApiClient:
-    """API に HTTP の要求を送る。
+    """
+    API に HTTP の要求を送る。
 
     uvicorn と同じく、API の event loop を main thread で動かす (Controller は nuxbt の process を fork するあいだ、
     main thread でしか変えられない signal の handler を変える)。要求ごとに、その event loop で処理させる。
@@ -399,11 +434,20 @@ class ApiClient:
             transport=httpx.ASGITransport(app=app), base_url=BASE_URL
         )
 
-    def get(self, url: str, **kwargs: object) -> httpx.Response:
-        return self._runner.run(self._client.get(url, **kwargs))
+    def get(self, url: str, *, headers: dict[str, str] | None = None) -> httpx.Response:
+        return self._runner.run(self._client.get(url, headers=headers))
 
-    def post(self, url: str, **kwargs: object) -> httpx.Response:
-        return self._runner.run(self._client.post(url, **kwargs))
+    def post(
+        self,
+        url: str,
+        *,
+        json: object = None,
+        content: str | bytes | AsyncIterator[bytes] | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> httpx.Response:
+        return self._runner.run(
+            self._client.post(url, json=json, content=content, headers=headers)
+        )
 
     def close(self) -> None:
         self._runner.run(self._client.aclose())
@@ -413,13 +457,13 @@ class ApiClient:
 type StartApi = Callable[..., AbstractContextManager[ApiClient]]
 
 
-def status(client: ApiClient) -> dict[str, object]:
+def status(client: ApiClient) -> dict[str, Any]:
     response = client.get("/api/status")
     assert response.status_code == 200
-    return response.json()
+    return cast("dict[str, Any]", response.json())
 
 
-def wait_until(condition: Callable[[], bool], timeout: float = 10.0) -> None:
+def wait_until(condition: Callable[[], bool], *, timeout: float = 10.0) -> None:
     """``condition`` が成り立つまで待つ。Controller は Switch の状態を 1 秒ごとに見る。"""
     deadline = time.monotonic() + timeout
     while not condition():
@@ -434,7 +478,8 @@ def pass_one_check() -> None:
 
 
 def executed_steps(*sent: str) -> list[tuple[frozenset[str], float]]:
-    """nuxbt に送った順の入力を controller の process と同じく nuxbt の parser に積み、実行する行 (押している入力と秒数)。
+    """
+    nuxbt に送った順の入力を controller の process と同じく nuxbt の parser に積み、実行する行 (押している入力と秒数)。
 
     行は nuxbt と同じく半角空白で区切り、最後の語から末尾の 1 文字 (s) を除いて秒数として読む。nuxbt は 1 行の入力を順に
     当てるので、同じスティックが 2 つあれば後の値になる。それに合わせ、スティックは後の値だけを残す。
@@ -442,7 +487,7 @@ def executed_steps(*sent: str) -> list[tuple[frozenset[str], float]]:
     parser = InputParser(protocol=None)
     for macro in sent:
         parser.buffer_macro(macro, "macro")
-    steps = []
+    steps: list[tuple[frozenset[str], float]] = []
     for body, _ in parser.macro_buffer:
         for line in parser.parse_macro(body):
             *names, seconds = line.strip(" ").split(" ")

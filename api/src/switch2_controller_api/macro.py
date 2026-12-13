@@ -1,4 +1,5 @@
-"""API の入力を、nuxbt に渡す macro の文字列に組む。
+"""
+API の入力を、nuxbt に渡す macro の文字列に組む。
 
 /api/macro の macro はここで解析し、nuxbt が書いたとおりに読める形 (LF の改行、半角空白 1 つの区切り、2 空白ずつの字下げ) に
 組み直して渡す。nuxbt の解析は改行を LF だけで分け、行の前後は半角空白しか取らず、字下げを次の行から推し量る。
@@ -128,12 +129,13 @@ class _Line(NamedTuple):
 
 
 def compile_macro(source: str) -> Macro:
-    """macro を検査し、nuxbt が書いたとおりに読める macro に組み直す。展開した最後の行が入力を押していれば、離す行を足す。
+    """
+    macro を検査し、nuxbt が書いたとおりに読める macro に組み直す。展開した最後の行が入力を押していれば、離す行を足す。
 
     :raises InvalidMacroError: 書式に合わない行がある、展開後の行数が 0、または離す行を足した後の行数が MAX_STEPS を超える
     """
     lines = _logical_lines(source)
-    nodes, _ = _parse_block(lines, 0, depth=0)
+    nodes, _ = _parse_block(lines, start=0, depth=0)
     if _count_steps(nodes) == 0:
         raise InvalidMacroError("macro expands to no steps")
     if _ends_with_input(nodes):
@@ -146,13 +148,13 @@ def compile_macro(source: str) -> Macro:
 def press_macro(buttons: Iterable[Button], *, duration: float) -> Macro:
     """``buttons`` を同時に ``duration`` 秒押して離す macro。"""
     inputs = _merge_inputs(_BUTTON_TOKENS[button] for button in buttons)
-    return _input_then_release_macro(inputs, duration)
+    return _input_then_release_macro(inputs, duration=duration)
 
 
 def stick_macro(stick: Stick, *, x: int, y: int, duration: float) -> Macro:
     """``stick`` を (x, y) (-100〜100、右・上が正) に ``duration`` 秒倒して戻す macro。"""
     inputs = (f"{_STICK_TOKENS[stick]}@{x:+04d}{y:+04d}",)
-    return _input_then_release_macro(inputs, duration)
+    return _input_then_release_macro(inputs, duration=duration)
 
 
 def release_macro() -> Macro:
@@ -160,7 +162,7 @@ def release_macro() -> Macro:
     return _macro([_Step((), _RELEASE_SECONDS)])
 
 
-def _input_then_release_macro(inputs: tuple[str, ...], duration: float) -> Macro:
+def _input_then_release_macro(inputs: tuple[str, ...], *, duration: float) -> Macro:
     return _macro([_Step(inputs, Decimal(str(duration))), _Step((), _RELEASE_SECONDS)])
 
 
@@ -203,7 +205,7 @@ def _logical_lines(source: str) -> list[_Line]:
 
 
 def _parse_block(
-    lines: list[_Line], start: int, *, depth: int
+    lines: list[_Line], *, start: int, depth: int
 ) -> tuple[list[_Node], int]:
     """``start`` から字下げの深さ ``depth`` の行をまとめ、node と、次に読む行の位置を返す。"""
     nodes: list[_Node] = []
@@ -224,12 +226,12 @@ def _parse_block(
         if head == "HOLD" and not rest:
             raise InvalidMacroError(f"line {line.number}: expected 'HOLD <inputs>'")
         # 誤りは前の行のものから返すので、本体より先に HOLD の入力を検める
-        held = _parse_inputs(line.number, rest) if head == "HOLD" else ()
+        held = _parse_inputs(rest, number=line.number) if head == "HOLD" else ()
         if depth >= _MAX_NESTING:
             raise InvalidMacroError(
                 f"line {line.number}: blocks are nested more than {_MAX_NESTING} levels"
             )
-        body, i = _parse_block(lines, i + 1, depth=depth + 1)
+        body, i = _parse_block(lines, start=i + 1, depth=depth + 1)
         if not body:
             raise InvalidMacroError(
                 f"line {line.number}: {head} needs an indented block on the following lines"
@@ -254,10 +256,10 @@ def _parse_step(line: _Line) -> _Step:
         raise InvalidMacroError(
             f"line {line.number}: a step lasts at most {MAX_STEP_SECONDS}s; repeat longer steps with LOOP"
         )
-    return _Step(_parse_inputs(line.number, names), value)
+    return _Step(_parse_inputs(names, number=line.number), value)
 
 
-def _parse_inputs(number: int, names: list[str]) -> tuple[str, ...]:
+def _parse_inputs(names: list[str], *, number: int) -> tuple[str, ...]:
     for name in names:
         if name in _BUTTON_NAMES or _STICK_INPUT.fullmatch(name):
             continue
@@ -345,7 +347,7 @@ def _render(nodes: Iterable[_Node]) -> list[str]:
     for node in nodes:
         match node:
             case _Step(inputs=inputs, seconds=seconds):
-                lines.append(_render_step(inputs, seconds))
+                lines.append(_render_step(inputs, seconds=seconds))
             case _Loop(times=times, body=body):
                 body_lines = _render(body)
                 # 回数 0 の LOOP と、展開すると空になる本体の LOOP は書かない。nuxbt は本体を展開してから回数を掛けるので、
@@ -360,12 +362,12 @@ def _render(nodes: Iterable[_Node]) -> list[str]:
                     lines.extend(f"  {line}" for line in body_lines)
                 else:
                     # nuxbt は本体の無い HOLD を捨てる。前後の行は行数に数えているので、その 2 行を書く
-                    edge = _render_step(inputs, _HOLD_EDGE_SECONDS)
+                    edge = _render_step(inputs, seconds=_HOLD_EDGE_SECONDS)
                     lines.extend([edge, edge])
     return lines
 
 
-def _render_step(inputs: Iterable[str], seconds: Decimal) -> str:
+def _render_step(inputs: Iterable[str], *, seconds: Decimal) -> str:
     return " ".join((*inputs, _format_seconds(seconds)))
 
 

@@ -40,7 +40,7 @@ jobs:
           # renovate: depName=jdx/mise
           version: 2026.12.2
 
-      # lint hook (mise run lint) は uv run --locked で動くので、api/uv.lock と api/pyproject.toml の不整合もここで失敗する
+      # lint hook (mise run lint) は uv の --locked で依存を入れるので、api/uv.lock と api/pyproject.toml の不整合もここで失敗する
       - name: Run prek
         run: mise run pre-commit
 
@@ -57,8 +57,9 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
 
-  # 検査の hook は dev の依存しか入れないので、自動で merge される依存の更新で本番の依存の build・import・要求の処理が
-  # 壊れても prek job では検出できない。本番の Debian 13 の system Python と apt のライブラリで build するよう、container で動かす
+  # 検査の hook は native library の要る依存 (dbus-python 等) を入れず、API を動かさないので、自動で merge される依存の
+  # 更新で本番の依存の build・import・要求の処理が壊れても prek job では検出できない。
+  # 本番の Debian 13 の system Python と apt のライブラリで build するよう、container で動かす
   verify:
     name: verify
     if: ${{ github.event.action != 'closed' }}
