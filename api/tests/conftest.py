@@ -7,6 +7,7 @@ Bluetooth の向こう側の偽物は support.py にある。
 
 import asyncio
 import os
+import socket
 import threading
 from collections.abc import Generator
 from contextlib import contextmanager
@@ -20,6 +21,7 @@ import switch2_controller_api.mgmt
 from switch2_controller_api.main import app
 from switch2_controller_api.settings import Settings, settings
 from tests.support import (
+    NOTIFY_SOCKET_NAME,
     PAIRED_SWITCH,
     ApiClient,
     Clock,
@@ -53,6 +55,20 @@ def exits(monkeypatch: pytest.MonkeyPatch) -> Generator[list[int]]:
     yield codes
     test_finished.set()
     assert codes == [], "the API exited; see the captured log for the reason"
+
+
+@pytest.fixture
+def notify_socket(
+    *, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> Generator[socket.socket]:
+    """systemd が service に渡す通知の socket (環境変数 NOTIFY_SOCKET) の、systemd の側。"""
+    path = tmp_path / NOTIFY_SOCKET_NAME
+    with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as receiver:
+        receiver.bind(str(path))
+        # 届いた通知だけを、待たずに読む
+        receiver.settimeout(0)
+        monkeypatch.setenv("NOTIFY_SOCKET", str(path))
+        yield receiver
 
 
 @pytest.fixture

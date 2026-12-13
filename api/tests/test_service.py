@@ -5,7 +5,7 @@ systemd の service として動かす API (README「デプロイ」): uvicorn �
 
 import asyncio
 import socket
-from collections.abc import Callable, Generator
+from collections.abc import Callable
 from pathlib import Path
 
 import httpx
@@ -14,6 +14,7 @@ import uvicorn
 
 from switch2_controller_api.main import app
 from tests.support import (
+    NOTIFY_SOCKET_NAME,
     PAIRED_SWITCH,
     RETRY_INTERVAL,
     FakeNuxbt,
@@ -24,23 +25,6 @@ from tests.support import (
     pass_one_check,
     wait_until,
 )
-
-# systemd が通知を受け取る socket の、tmp_path の下の名前
-NOTIFY_SOCKET_NAME = "notify"
-
-
-@pytest.fixture
-def notify_socket(
-    *, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> Generator[socket.socket]:
-    """systemd が service に渡す通知の socket (環境変数 NOTIFY_SOCKET) の、systemd の側。"""
-    path = tmp_path / NOTIFY_SOCKET_NAME
-    with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as receiver:
-        receiver.bind(str(path))
-        # 届いた通知だけを、待たずに読む
-        receiver.settimeout(0)
-        monkeypatch.setenv("NOTIFY_SOCKET", str(path))
-        yield receiver
 
 
 def _notifications(receiver: socket.socket) -> list[bytes]:
