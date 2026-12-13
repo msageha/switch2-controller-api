@@ -6,25 +6,55 @@
     "version": "0.1.0"
   },
   "paths": {
-    "/api/health": {
-      "get": {
+    "/api/clear": {
+      "post": {
         "tags": [
-          "system"
+          "input"
         ],
-        "summary": "Health",
-        "description": "Bluetooth には触れず、サーバーの生存だけを返す。",
-        "operationId": "health_api_health_get",
+        "summary": "実行中と待ち行列の入力を捨て、押している入力を離す。接続は保つ。input_epoch が変わるので、止める前に作った入力は\ninput_epoch を付けて送ると断られる。body は省略できる。",
+        "description": "input_epoch を付けると、その値のときだけ止める。止めたかが分からない失敗 (応答が届かない等) の後に同じ値で送り直すと、\n前の要求が処理済みなら 409、まだなら止め、後から届いた前の要求は値が合わずに何もしない。\n\nSwitch に接続していなければ何もせず、input_epoch を null で返す (積んだ入力は切断のときに捨てている)。input_epoch を\n付けていれば 409 を返す。",
+        "operationId": "clear",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/ClearRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            }
+          }
+        },
         "responses": {
-          "200": {
-            "description": "Successful Response",
+          "202": {
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": {
-                    "type": "string"
-                  },
-                  "type": "object",
-                  "title": "Response Health Api Health Get"
+                  "$ref": "#/components/schemas/ClearResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "input_epoch が今の値と違う (読んだ後に止められたか、接続が替わった。接続していないときを含む)。止めずに断る",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
                 }
               }
             }
@@ -32,20 +62,107 @@
         }
       }
     },
-    "/api/status": {
-      "get": {
+    "/api/disconnect": {
+      "post": {
         "tags": [
           "connection"
         ],
-        "summary": "Status",
-        "operationId": "status_api_status_get",
+        "summary": "接続を切り、/api/reconnect か /api/pair を送るまで接続しない (mode は stopped)。再接続の対象は残す。",
+        "operationId": "disconnect",
         "responses": {
           "200": {
-            "description": "Successful Response",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/StatusResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/health": {
+      "get": {
+        "tags": [
+          "system"
+        ],
+        "summary": "Bluetooth には触れず、サーバーの生存だけを返す。",
+        "operationId": "health",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HealthResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/macro": {
+      "post": {
+        "tags": [
+          "input"
+        ],
+        "operationId": "run_macro",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MacroRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QueuedResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Switch に接続していない。または input_epoch が今の値と違う",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "body が誤っている。macro の書式の誤りは、理由 (行に原因があれば行番号) を msg に入れる",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "実行を待つ入力が 60 秒分を超えている。Retry-After の秒数だけ待って送り直すか、/api/clear で捨てる",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "description": "入力を受け付けられるようになるまでの見込みの秒数"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
                 }
               }
             }
@@ -58,12 +175,12 @@
         "tags": [
           "connection"
         ],
-        "summary": "Pair",
-        "description": "今の接続を切ってペアリングを待つ (mode は pairing)。Switch 2 で「コントローラー」→「持ちかた/順番を変える」を開くと接続される。\n\n最初に接続した Switch を再接続の対象にする。それまでは今の対象を残し、待ち受けが落ちたら作り直す。",
-        "operationId": "pair_api_pair_post",
+        "summary": "今の接続を切ってペアリングを待つ (mode は pairing)。Switch 2 で「コントローラー」→「持ちかた/順番を変える」を開くと接続される。",
+        "description": "最初に接続した Switch を再接続の対象にする。それまでは今の対象を残し、待ち受けが落ちたら作り直す。",
+        "operationId": "pair",
         "responses": {
           "202": {
-            "description": "待ち受けの今の状態。作る途中で controller の process が終わったときは state が crashed で、error に理由がある (RETRY_INTERVAL ごとに作り直す)",
+            "description": "待ち受けの今の状態。作る途中で controller が止まったときは state が crashed で、error に理由がある (RETRY_INTERVAL ごとに作り直す)",
             "content": {
               "application/json": {
                 "schema": {
@@ -85,34 +202,100 @@
         }
       }
     },
+    "/api/press": {
+      "post": {
+        "tags": [
+          "input"
+        ],
+        "operationId": "press",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PressRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QueuedResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Switch に接続していない。または input_epoch が今の値と違う",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "実行を待つ入力が 60 秒分を超えている。Retry-After の秒数だけ待って送り直すか、/api/clear で捨てる (clear すると input_epoch が変わるので、input_epoch を付けるなら clear の応答の値で入力を作り直す)",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "description": "入力を受け付けられるようになるまでの見込みの秒数"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/reconnect": {
       "post": {
         "tags": [
           "connection"
         ],
-        "summary": "Reconnect",
-        "description": "再接続の対象の Switch へ接続し直し、mode を reconnect に戻す。body は省略できる。\n\nswitch_address を渡すと、その Switch を再接続の対象にする。\nlink key を保存している Switch (API が使うアダプタでのペアリングで API が受け取った key か、BlueZ が保存した key がある\nSwitch。API が起動し直しても残るのは、再接続の対象の key だけ) へは、こちらから接続し直す。\nSwitch がスリープ中や「持ちかた/順番を変える」の画面では接続できない。保存していない Switch には、こちらから接続せず、\n本体からの再接続を待ち受け直す。\n接続していると、今の接続を切って本体から接続してくるまで操作できなくなるので、409 で断る。",
-        "operationId": "reconnect_api_reconnect_post",
+        "summary": "再接続の対象の Switch へ接続し直し、mode を reconnect に戻す。body は省略できる。",
+        "description": "switch_address を渡すと、その Switch を再接続の対象にする。\nlink key を保存している Switch (API が使うアダプタでのペアリングで API が受け取った key か、BlueZ が保存した key がある\nSwitch。API が起動し直しても残るのは、再接続の対象の key だけ) へは、こちらから接続し直す。\nSwitch がスリープ中や「持ちかた/順番を変える」の画面では接続できない。保存していない Switch には、こちらから接続せず、\n本体からの再接続を待ち受け直す。\n接続していると、今の接続を切って本体から接続してくるまで操作できなくなるので、409 で断る。",
+        "operationId": "reconnect",
         "requestBody": {
           "content": {
             "application/json": {
               "schema": {
-                "anyOf": [
+                "oneOf": [
                   {
                     "$ref": "#/components/schemas/ReconnectRequest"
                   },
                   {
                     "type": "null"
                   }
-                ],
-                "title": "Body"
+                ]
               }
             }
           }
         },
         "responses": {
           "202": {
-            "description": "再接続か待ち受けの今の状態。作る途中で controller の process が終わったときは state が crashed で、error に理由がある (RETRY_INTERVAL 秒以内に作り直す)",
+            "description": "再接続か待ち受けの今の状態。作る途中で controller が止まったときは state が crashed で、error に理由がある (RETRY_INTERVAL 秒以内に作り直す)",
             "content": {
               "application/json": {
                 "schema": {
@@ -131,6 +314,15 @@
               }
             }
           },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
           "503": {
             "description": "bluetoothd に問い合わせられないか、使えるアダプタが無いか、kernel が対象との接続の切断や link key の戻しに失敗した。link key の有無を問い合わせられなかったときは、何も変えない。controller を作り始められなかったときは、今の接続を切り、対象と mode を変えたうえで、RETRY_INTERVAL ごとに作り直す",
             "content": {
@@ -140,104 +332,22 @@
                 }
               }
             }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
           }
         }
       }
     },
-    "/api/disconnect": {
-      "post": {
+    "/api/status": {
+      "get": {
         "tags": [
           "connection"
         ],
-        "summary": "Disconnect",
-        "description": "接続を切り、/api/reconnect か /api/pair を送るまで接続しない (mode は stopped)。再接続の対象は残す。",
-        "operationId": "disconnect_api_disconnect_post",
+        "operationId": "status",
         "responses": {
           "200": {
-            "description": "Successful Response",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/StatusResponse"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/press": {
-      "post": {
-        "tags": [
-          "input"
-        ],
-        "summary": "Press",
-        "operationId": "press_api_press_post",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/PressRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "202": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/QueuedResponse"
-                }
-              }
-            }
-          },
-          "409": {
-            "description": "Switch に接続していない。または input_epoch が今の値と違う",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          },
-          "429": {
-            "description": "実行を待つ入力が 60 秒分を超えている。Retry-After の秒数だけ待って送り直すか、/api/clear で捨てる (clear すると input_epoch が変わるので、input_epoch を付けるなら clear の応答の値で入力を作り直す)",
-            "headers": {
-              "Retry-After": {
-                "description": "入力を受け付けられるようになるまでの見込みの秒数",
-                "schema": {
-                  "type": "integer"
-                }
-              }
-            },
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
                 }
               }
             }
@@ -250,8 +360,7 @@
         "tags": [
           "input"
         ],
-        "summary": "Stick",
-        "operationId": "stick_api_stick_post",
+        "operationId": "stick",
         "requestBody": {
           "content": {
             "application/json": {
@@ -264,7 +373,6 @@
         },
         "responses": {
           "202": {
-            "description": "Successful Response",
             "content": {
               "application/json": {
                 "schema": {
@@ -283,158 +391,30 @@
               }
             }
           },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
           "429": {
-            "description": "実行を待つ入力が 60 秒分を超えている。Retry-After の秒数だけ待って送り直すか、/api/clear で捨てる (clear すると input_epoch が変わるので、input_epoch を付けるなら clear の応答の値で入力を作り直す)",
+            "description": "実行を待つ入力が 60 秒分を超えている。Retry-After の秒数だけ待って送り直すか、/api/clear で捨てる",
             "headers": {
               "Retry-After": {
-                "description": "入力を受け付けられるようになるまでの見込みの秒数",
                 "schema": {
-                  "type": "integer"
-                }
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "description": "入力を受け付けられるようになるまでの見込みの秒数"
               }
             },
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/macro": {
-      "post": {
-        "tags": [
-          "input"
-        ],
-        "summary": "Macro",
-        "operationId": "macro_api_macro_post",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/MacroRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "202": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/QueuedResponse"
-                }
-              }
-            }
-          },
-          "409": {
-            "description": "Switch に接続していない。または input_epoch が今の値と違う",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          },
-          "429": {
-            "description": "実行を待つ入力が 60 秒分を超えている。Retry-After の秒数だけ待って送り直すか、/api/clear で捨てる (clear すると input_epoch が変わるので、input_epoch を付けるなら clear の応答の値で入力を作り直す)",
-            "headers": {
-              "Retry-After": {
-                "description": "入力を受け付けられるようになるまでの見込みの秒数",
-                "schema": {
-                  "type": "integer"
-                }
-              }
-            },
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/clear": {
-      "post": {
-        "tags": [
-          "input"
-        ],
-        "summary": "Clear",
-        "description": "実行中と待ち行列の入力を捨て、押している入力を離す。接続は保つ。input_epoch が変わるので、止める前に作った入力は\ninput_epoch を付けて送ると断られる。body は省略できる。\n\ninput_epoch を付けると、その値のときだけ止める。止めたかが分からない失敗 (応答が届かない等) の後に同じ値で送り直すと、\n前の要求が処理済みなら 409、まだなら止め、後から届いた前の要求は値が合わずに何もしない。\n\nSwitch に接続していなければ何もせず、input_epoch を null で返す (積んだ入力は切断のときに捨てている)。input_epoch を\n付けていれば 409 を返す。",
-        "operationId": "clear_api_clear_post",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "anyOf": [
-                  {
-                    "$ref": "#/components/schemas/ClearRequest"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ],
-                "title": "Body"
-              }
-            }
-          }
-        },
-        "responses": {
-          "202": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ClearResponse"
-                }
-              }
-            }
-          },
-          "409": {
-            "description": "input_epoch が今の値と違う (読んだ後に止められたか、接続が替わった。接続していないときを含む)。止めずに断る",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
                 }
               }
             }
@@ -446,67 +426,48 @@
   "components": {
     "schemas": {
       "BluetoothStatusResponse": {
-        "properties": {
-          "adapter_address": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Adapter Address",
-            "description": "使っているアダプタの address。controller が無いとき (作る前と /api/disconnect の後) は null"
-          },
-          "switch_paired": {
-            "anyOf": [
-              {
-                "type": "boolean"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Switch Paired",
-            "description": "BlueZ が再接続の対象とペアリングしているか。対象が無いときは null"
-          },
-          "switch_bonded": {
-            "anyOf": [
-              {
-                "type": "boolean"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Switch Bonded",
-            "description": "再接続の対象の link key を、この API か BlueZ が保存しているか。true なら、切断の後に nuxbt の再接続 (最大 2 回) が失敗しても、こちらから再接続を試し続ける (失敗した直後は 10 秒の間隔から始め、続けて失敗するたびに倍にして RETRY_INTERVAL まで延ばし、接続するか /api/reconnect を受けると 10 秒から数え直す)。false なら Switch からの接続を待ち受ける。Switch 2 はペアリングで No Bonding を指定するので BlueZ は link key を保存しないが、この API はペアリングで決まった key を保存する。対象が無いときは null"
-          },
-          "switch_connected": {
-            "anyOf": [
-              {
-                "type": "boolean"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Switch Connected",
-            "description": "再接続の対象と Bluetooth でつながっているか。対象が無いときは null"
-          }
-        },
         "type": "object",
+        "description": "BlueZ から読んだ、アダプタと再接続の対象の状態。",
         "required": [
           "adapter_address",
           "switch_paired",
           "switch_bonded",
           "switch_connected"
         ],
-        "title": "BluetoothStatusResponse"
+        "properties": {
+          "adapter_address": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "使っているアダプタの address。controller が無いとき (作る前と /api/disconnect の後) は null"
+          },
+          "switch_bonded": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "再接続の対象の link key を、この API か BlueZ が保存しているか。true なら、切断の後に同じ Switch への再接続 (最大 2 回) が\n失敗しても、こちらから再接続を試し続ける (失敗した直後は 10 秒の間隔から始め、続けて失敗するたびに倍にして\nRETRY_INTERVAL まで延ばし、接続するか /api/reconnect を受けると 10 秒から数え直す)。false なら Switch からの接続を\n待ち受ける。Switch 2 はペアリングで No Bonding を指定するので BlueZ は link key を保存しないが、この API はペアリングで\n決まった key を保存する。対象が無いときは null"
+          },
+          "switch_connected": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "再接続の対象と Bluetooth でつながっているか。対象が無いときは null"
+          },
+          "switch_paired": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "BlueZ が再接続の対象とペアリングしているか。対象が無いときは null"
+          }
+        }
       },
       "Button": {
         "type": "string",
+        "description": "ボタン。",
         "enum": [
           "a",
           "b",
@@ -526,53 +487,44 @@
           "down",
           "left",
           "right"
-        ],
-        "title": "Button"
+        ]
       },
       "ClearRequest": {
+        "type": "object",
         "properties": {
           "input_epoch": {
             "type": "string",
-            "title": "Input Epoch",
-            "description": "入力を作ったときに読んだ input_epoch (/api/status か /api/clear の応答)。今の値と違えば、送らずに 409 を返す (入力を作った後に接続が替わったか、入力が止められた)。省くと確かめない。null は受け付けない"
+            "description": "入力を作ったときに読んだ input_epoch (/api/status か /api/clear の応答)。今の値と違えば、止めずに 409 を返す。\n省くと確かめない。null は受け付けない"
           }
-        },
-        "type": "object",
-        "title": "ClearRequest"
+        }
       },
       "ClearResponse": {
-        "properties": {
-          "input_epoch": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Input Epoch",
-            "description": "止めた後の input_epoch。この後に作る入力に付ける。接続していなければ null"
-          }
-        },
         "type": "object",
         "required": [
           "input_epoch"
         ],
-        "title": "ClearResponse"
+        "properties": {
+          "input_epoch": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "止めた後の input_epoch。この後に作る入力に付ける。接続していなければ null"
+          }
+        }
       },
       "ConnectionMode": {
         "type": "string",
+        "description": "API が保とうとする接続。\n\n- reconnect: 再接続の対象があれば、その Switch との接続を保つ (切れたら、待ち受けるか、こちらから再接続する)。\n  待ち受けに対象と別の Switch が接続したら、入力を送らずに切る。対象が無ければ何もしない\n- pairing: ペアリングを待ち受ける (/api/pair の後)。最初に接続した Switch を再接続の対象にして reconnect に戻る\n- stopped: 接続しない (/api/disconnect の後)。/api/reconnect か /api/pair を送るまで続く\n\nreconnect と stopped は、API が起動し直しても続く。pairing の途中で起動し直すと、ペアリングを始める前の対象を残して\nstopped になる。",
         "enum": [
           "reconnect",
           "pairing",
           "stopped"
-        ],
-        "title": "ConnectionMode",
-        "description": "API が保とうとする接続。\n\n- reconnect: 再接続の対象があれば、その Switch との接続を保つ (切れたら、待ち受けるか、こちらから再接続する)。\n  待ち受けに対象と別の Switch が接続したら、入力を送らずに切る。対象が無ければ何もしない\n- pairing: ペアリングを待ち受ける (/api/pair の後)。最初に接続した Switch を再接続の対象にして reconnect に戻る\n- stopped: 接続しない (/api/disconnect の後)。/api/reconnect か /api/pair を送るまで続く\n\nreconnect と stopped は、API が起動し直しても続く。pairing の途中で起動し直すと、ペアリングを始める前の対象を残して\nstopped になる。"
+        ]
       },
       "ConnectionState": {
         "type": "string",
+        "description": "Switch との接続の状態。\n\n- disconnected: controller が無い (再接続の対象が無い、mode が stopped、作るのに失敗した後、起動の直後の最初の確認の前)\n- initializing: controller を作っている。作り終えるまで controller を使う要求 (/api/status を含む) は待たされるので、\n  応答には現れない\n- connecting: Switch からの接続 (ペアリング・再接続) を待ち受けている。接続してきた Switch との初期化の間と、\n  mode が reconnect の待ち受けに対象と別の Switch が接続してから切るまでも含む\n- reconnecting: こちらから Switch へ接続している。接続した後、Switch が handshake で player 番号を決めるまでを含む\n- connected: 再接続の対象の Switch に接続し、Switch が player 番号を決めた。入力を受け付ける\n- crashed: controller が止まった。mode が pairing か、再接続の対象があれば、RETRY_INTERVAL 秒以内に作り直す",
         "enum": [
           "disconnected",
           "initializing",
@@ -580,195 +532,117 @@
           "reconnecting",
           "connected",
           "crashed"
-        ],
-        "title": "ConnectionState",
-        "description": "Switch との接続の状態。\n\n- disconnected: controller が無い (再接続の対象が無い、mode が stopped、作るのに失敗した後、起動の直後の最初の確認の前)\n- initializing: controller を作っている。作り終えるまで controller を使う要求 (/api/status を含む) は待たされるので、\n  応答には現れない\n- connecting: Switch からの接続 (ペアリング・再接続) を待ち受けている。接続してきた Switch との初期化の間と、\n  mode が reconnect の待ち受けに対象と別の Switch が接続してから切るまでも含む\n- reconnecting: こちらから Switch へ接続している。接続した後、Switch が handshake で player 番号を決めるまでを含む\n- connected: 再接続の対象の Switch に接続し、Switch が player 番号を決めた。入力を受け付ける\n- crashed: controller の process が終わった。mode が pairing か、再接続の対象があれば、RETRY_INTERVAL 秒以内に作り直す"
+        ]
       },
       "ErrorResponse": {
-        "properties": {
-          "detail": {
-            "type": "string",
-            "title": "Detail",
-            "description": "失敗の理由"
-          }
-        },
         "type": "object",
         "required": [
           "detail"
         ],
-        "title": "ErrorResponse"
-      },
-      "HTTPValidationError": {
         "properties": {
           "detail": {
+            "type": "string",
+            "description": "失敗の理由"
+          }
+        }
+      },
+      "HTTPValidationError": {
+        "type": "object",
+        "required": [
+          "detail"
+        ],
+        "properties": {
+          "detail": {
+            "type": "array",
             "items": {
               "$ref": "#/components/schemas/ValidationError"
-            },
-            "type": "array",
-            "title": "Detail"
+            }
           }
-        },
+        }
+      },
+      "HealthResponse": {
         "type": "object",
-        "title": "HTTPValidationError"
+        "required": [
+          "status"
+        ],
+        "properties": {
+          "status": {
+            "type": "string"
+          }
+        }
       },
       "MacroRequest": {
-        "properties": {
-          "input_epoch": {
-            "type": "string",
-            "title": "Input Epoch",
-            "description": "入力を作ったときに読んだ input_epoch (/api/status か /api/clear の応答)。今の値と違えば、送らずに 409 を返す (入力を作った後に接続が替わったか、入力が止められた)。省くと確かめない。null は受け付けない"
-          },
-          "macro": {
-            "type": "string",
-            "maxLength": 65536,
-            "minLength": 1,
-            "title": "Macro",
-            "description": "1 行に、同時に入れる入力と、それを続ける秒数を書く (例: `A B 0.1s`、`L_STICK@+100-050 0.5s`、待つだけなら `0.2s`)。入力は A B X Y L R ZL ZR PLUS MINUS HOME CAPTURE L_STICK_PRESS R_STICK_PRESS DPAD_UP DPAD_DOWN DPAD_LEFT DPAD_RIGHT と、`L_STICK@`・`R_STICK@` に x と y (右・上が正、±100 まで) を符号付きの 3 桁で付けたもの。1 行に同じボタンを重ねて書くと 1 回書いたのと同じで、同じスティックを重ねて書くと後に書いた値を使う。`LOOP <回数>` は続く行を回数 (0〜99999) だけ繰り返し、`HOLD <入力>` は続く行の間その入力を押し続ける (前後に、その入力だけの 0.05 秒の行が入る)。同じスティックを HOLD と続く行の両方で指定すると、続く行の値を使う。続く行はそれより深く字下げ (空白かタブ) し、同じ段の行は同じ字下げにする。入れ子は 16 段まで。語は空白かタブで区切る (いくつ続けてもよい)。行末の空白・タブと、空の行は無視する。`#` で始まる行 (前に字下げがあってもよい) はコメントとして無視する。改行は LF か CRLF に限り、コメント以外の行は表示できる ASCII 文字とタブに限る。秒数は小数 3 桁・1 行 60 秒まで。最後の行で入力を押したままなら、続けて送った入力とつながらないよう 0.05 秒離す行を足す。LOOP と HOLD を展開した後の行数は、足した行を含めて 1〜10000 行"
-          }
-        },
         "type": "object",
         "required": [
           "macro"
         ],
-        "title": "MacroRequest"
-      },
-      "PressRequest": {
         "properties": {
           "input_epoch": {
             "type": "string",
-            "title": "Input Epoch",
-            "description": "入力を作ったときに読んだ input_epoch (/api/status か /api/clear の応答)。今の値と違えば、送らずに 409 を返す (入力を作った後に接続が替わったか、入力が止められた)。省くと確かめない。null は受け付けない"
+            "description": "入力を作ったときに読んだ input_epoch (/api/status か /api/clear の応答)。今の値と違えば、送らずに 409 を返す\n(入力を作った後に接続が替わったか、入力が止められた)。省くと確かめない。null は受け付けない"
           },
-          "buttons": {
-            "items": {
-              "$ref": "#/components/schemas/Button"
-            },
-            "type": "array",
-            "minItems": 1,
-            "title": "Buttons",
-            "description": "同時に押すボタン"
-          },
-          "duration": {
-            "type": "number",
-            "maximum": 60.0,
-            "exclusiveMinimum": 0.0,
-            "title": "Duration",
-            "description": "押し続ける秒数",
-            "default": 0.1
+          "macro": {
+            "type": "string",
+            "description": "1 行に、同時に入れる入力と、それを続ける秒数を書く (例: `A B 0.1s`、`L_STICK@+100-050 0.5s`、待つだけなら `0.2s`)。\n入力は A B X Y L R ZL ZR PLUS MINUS HOME CAPTURE L_STICK_PRESS R_STICK_PRESS DPAD_UP DPAD_DOWN DPAD_LEFT DPAD_RIGHT と、\n`L_STICK@`・`R_STICK@` に x と y (右・上が正、±100 まで) を符号付きの 3 桁で付けたもの。\n1 行に同じボタンを重ねて書くと 1 回書いたのと同じで、同じスティックを重ねて書くと後に書いた値を使う。\n`LOOP <回数>` は続く行を回数 (0〜99999) だけ繰り返し、`HOLD <入力>` は続く行の間その入力を押し続ける (前後に、その入力だけの\n0.05 秒の行が入る)。同じスティックを HOLD と続く行の両方で指定すると、続く行の値を使う。\n続く行はそれより深く字下げ (空白かタブ) し、同じ段の行は同じ字下げにする。入れ子は 16 段まで。\n語は空白かタブで区切る (いくつ続けてもよい)。行末の空白・タブと、空の行は無視する。\n`#` で始まる行 (前に字下げがあってもよい) はコメントとして無視する。\n改行は LF か CRLF に限り、コメント以外の行は表示できる ASCII 文字とタブに限る。\n秒数は小数 3 桁・1 行 60 秒まで。\n最後の行で入力を押したままなら、続けて送った入力とつながらないよう 0.05 秒離す行を足す。\nLOOP と HOLD を展開した後の行数は、足した行を含めて 1〜10000 行",
+            "maxLength": 65536,
+            "minLength": 1
           }
-        },
+        }
+      },
+      "PressRequest": {
         "type": "object",
         "required": [
           "buttons"
         ],
-        "title": "PressRequest"
+        "properties": {
+          "buttons": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Button"
+            },
+            "description": "同時に押すボタン",
+            "minItems": 1
+          },
+          "duration": {
+            "type": "number",
+            "format": "double",
+            "description": "押し続ける秒数",
+            "default": 0.1,
+            "maximum": 60,
+            "exclusiveMinimum": 0
+          },
+          "input_epoch": {
+            "type": "string",
+            "description": "入力を作ったときに読んだ input_epoch (/api/status か /api/clear の応答)。今の値と違えば、送らずに 409 を返す\n(入力を作った後に接続が替わったか、入力が止められた)。省くと確かめない。null は受け付けない"
+          }
+        }
       },
       "QueuedResponse": {
-        "properties": {
-          "macro_id": {
-            "type": "string",
-            "title": "Macro Id",
-            "description": "入力の列に積んだ macro の ID。Switch への到達や完了は示さない"
-          }
-        },
         "type": "object",
         "required": [
           "macro_id"
         ],
-        "title": "QueuedResponse"
+        "properties": {
+          "macro_id": {
+            "type": "string",
+            "description": "入力の列に積んだ入力の ID。Switch への到達や完了は示さない"
+          }
+        }
       },
       "ReconnectRequest": {
+        "type": "object",
         "properties": {
           "switch_address": {
-            "anyOf": [
-              {
-                "type": "string",
-                "pattern": "^[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5}$"
-              },
-              {
-                "type": "null"
-              }
+            "type": [
+              "string",
+              "null"
             ],
-            "title": "Switch Address",
-            "description": "省略すると、今の再接続の対象へ接続し直す"
+            "description": "省略すると、今の再接続の対象へ接続し直す",
+            "pattern": "^[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5}$"
           }
-        },
-        "type": "object",
-        "title": "ReconnectRequest"
+        }
       },
       "StatusResponse": {
-        "properties": {
-          "state": {
-            "$ref": "#/components/schemas/ConnectionState"
-          },
-          "mode": {
-            "$ref": "#/components/schemas/ConnectionMode"
-          },
-          "switch_address": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Switch Address",
-            "description": "再接続の対象の Switch (英字は大文字)。/api/pair の後に最初に接続した Switch か、/api/reconnect で渡した address に替わる"
-          },
-          "error": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Error",
-            "description": "直近の接続の失敗の理由。controller の process が例外で終わったときは、例外の型と message (原因の例外を ` <- ` でつなぐ)。Switch に接続すると null に戻る"
-          },
-          "player": {
-            "anyOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Player",
-            "description": "Switch が割り当てた player 番号 (1〜4)。接続していなければ null"
-          },
-          "pending_input_seconds": {
-            "type": "number",
-            "title": "Pending Input Seconds",
-            "description": "実行中と実行を待つ入力が終わるまでの見込みの秒数。接続していなければ 0。60 を超えている間、入力は 429 で断られる"
-          },
-          "input_epoch": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Input Epoch",
-            "description": "入力を送ってよい状態の識別子。接続が替わったとき (同じ Switch への再接続と API の起動し直しを含む) と、/api/clear で入力を止めたときに変わる。入力に付けて送ると、その後に変わっていれば送らずに 409 を返す。接続していなければ null"
-          },
-          "bluetooth": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/BluetoothStatusResponse"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "BlueZ から読んだ状態 (switch_bonded は、この API が残した link key も含む)。bluetoothd に問い合わせられないときは null"
-          }
-        },
         "type": "object",
         "required": [
           "state",
@@ -780,22 +654,88 @@
           "input_epoch",
           "bluetooth"
         ],
-        "title": "StatusResponse"
+        "properties": {
+          "bluetooth": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/BluetoothStatusResponse",
+                "description": "BlueZ から読んだ状態 (switch_bonded は、この API が残した link key も含む)。bluetoothd に問い合わせられないときは null"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "直近の接続の失敗の理由。Switch に接続すると null に戻る"
+          },
+          "input_epoch": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "入力を送ってよい状態の識別子。接続が替わったとき (同じ Switch への再接続と API の起動し直しを含む) と、/api/clear で\n入力を止めたときに変わる。入力に付けて送ると、その後に変わっていれば送らずに 409 を返す。接続していなければ null"
+          },
+          "mode": {
+            "$ref": "#/components/schemas/ConnectionMode"
+          },
+          "pending_input_seconds": {
+            "type": "number",
+            "format": "double",
+            "description": "実行中と実行を待つ入力が終わるまでの見込みの秒数。接続していなければ 0。60 を超えている間、入力は 429 で断られる"
+          },
+          "player": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Switch が割り当てた player 番号 (1〜4)。接続していなければ null",
+            "minimum": 0
+          },
+          "state": {
+            "$ref": "#/components/schemas/ConnectionState"
+          },
+          "switch_address": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "再接続の対象の Switch (英字は大文字)。/api/pair の後に最初に接続した Switch か、/api/reconnect で渡した address に替わる"
+          }
+        }
       },
       "Stick": {
         "type": "string",
+        "description": "スティック。",
         "enum": [
           "left",
           "right"
-        ],
-        "title": "Stick"
+        ]
       },
       "StickRequest": {
+        "type": "object",
+        "required": [
+          "stick",
+          "x",
+          "y"
+        ],
         "properties": {
+          "duration": {
+            "type": "number",
+            "format": "double",
+            "description": "倒し続ける秒数",
+            "default": 0.3,
+            "maximum": 60,
+            "exclusiveMinimum": 0
+          },
           "input_epoch": {
             "type": "string",
-            "title": "Input Epoch",
-            "description": "入力を作ったときに読んだ input_epoch (/api/status か /api/clear の応答)。今の値と違えば、送らずに 409 を返す (入力を作った後に接続が替わったか、入力が止められた)。省くと確かめない。null は受け付けない"
+            "description": "入力を作ったときに読んだ input_epoch (/api/status か /api/clear の応答)。今の値と違えば、送らずに 409 を返す\n(入力を作った後に接続が替わったか、入力が止められた)。省くと確かめない。null は受け付けない"
           },
           "stick": {
             "$ref": "#/components/schemas/Stick",
@@ -803,74 +743,43 @@
           },
           "x": {
             "type": "integer",
-            "maximum": 100.0,
-            "minimum": -100.0,
-            "title": "X",
-            "description": "右が正"
+            "format": "int32",
+            "description": "右が正",
+            "maximum": 100,
+            "minimum": -100
           },
           "y": {
             "type": "integer",
-            "maximum": 100.0,
-            "minimum": -100.0,
-            "title": "Y",
-            "description": "上が正"
-          },
-          "duration": {
-            "type": "number",
-            "maximum": 60.0,
-            "exclusiveMinimum": 0.0,
-            "title": "Duration",
-            "description": "倒し続ける秒数",
-            "default": 0.3
+            "format": "int32",
+            "description": "上が正",
+            "maximum": 100,
+            "minimum": -100
           }
-        },
-        "type": "object",
-        "required": [
-          "stick",
-          "x",
-          "y"
-        ],
-        "title": "StickRequest"
+        }
       },
       "ValidationError": {
+        "type": "object",
+        "description": "body の 1 つの誤り。",
+        "required": [
+          "type",
+          "loc",
+          "msg"
+        ],
         "properties": {
           "loc": {
-            "items": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "integer"
-                }
-              ]
-            },
             "type": "array",
-            "title": "Location"
+            "items": {},
+            "description": "誤りのある場所 (`[\"body\", \"<field>\"]` 等)"
           },
           "msg": {
             "type": "string",
-            "title": "Message"
+            "description": "誤りの理由"
           },
           "type": {
             "type": "string",
-            "title": "Error Type"
-          },
-          "input": {
-            "title": "Input"
-          },
-          "ctx": {
-            "type": "object",
-            "title": "Context"
+            "description": "誤りの種類"
           }
-        },
-        "type": "object",
-        "required": [
-          "loc",
-          "msg",
-          "type"
-        ],
-        "title": "ValidationError"
+        }
       }
     }
   }

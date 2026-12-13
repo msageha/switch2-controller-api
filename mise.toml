@@ -1,7 +1,10 @@
 # exact version で pin し、latest にしない (Renovate が mise.lock と合わせて更新する)。
-# Python 本体は mise ではなく uv が api/.python-version に従って取得する。
 [tools]
-uv = "0.13.10"
+# API (api/) の build と検査。本番の binary は musl の静的な binary に cross build する (deploy/stage.sh)。lint は手元の OS に
+# よらず Linux 向けに検査する (API は Linux の Bluetooth の socket を使う)
+rust = [
+  { version = "1.100.1", profile = "minimal", components = "clippy,rustfmt", targets = "x86_64-unknown-linux-gnu,x86_64-unknown-linux-musl,aarch64-unknown-linux-musl" },
+]
 prek = "0.5.12"
 jactionlint = "v2.7.0"
 dprint = "0.65.0"
@@ -19,36 +22,24 @@ pnpm = "12.26.0"
 [tasks.lint]
 dir = "{{config_root}}/api"
 description = """
-Python のコードを、ファイルを書き換えずに検査する (lint・整形・モジュール間の依存・型)。
+API のコードを、ファイルを書き換えずに検査する (整形・lint)。
 
 1 つの検査が失敗しても残りを実行し、最後に失敗を返す。
 """
-# 型検査はテストを含めて依存の型を見るので、本番とテストの依存も入れる。ただし、wheel が無く D-Bus・GLib・evdev の
-# native library が無いと build できない 4 つ (dbus-python・PyGObject・pycairo・evdev) は、手元 (macOS) でも動くよう入れない。
-# uv run は --no-install-package を受け付けないので、uv sync で入れてから --no-sync で実行する。
-# --inexact: uv run と同じく、api/.venv に手で入れたパッケージを消さない
+# API は Linux の Bluetooth の socket を使うので、手元が macOS でも Linux 向けに検査する
 run = """
 #!/usr/bin/env bash
 set -uo pipefail
-uv sync --quiet --locked --inexact --group test \
-  --no-install-package dbus-python --no-install-package pygobject --no-install-package pycairo --no-install-package evdev \
-  || exit 1
 status=0
-uv run --no-sync ruff check . || status=1
-uv run --no-sync ruff format --check . || status=1
-uv run --no-sync lint-imports || status=1
-uv run --no-sync ty check || status=1
+cargo fmt --check || status=1
+cargo clippy --quiet --locked --all-targets --target x86_64-unknown-linux-gnu -- --deny warnings || status=1
 exit "$status"
 """
 
 [tasks.format]
 dir = "{{config_root}}/api"
-description = "Python のコードの import を並べ替え、整形する (ファイルを書き換える)"
-# ruff format は import を並べ替えないので、import の並びの規則 (I) の修正を先に適用する。
-run = [
-  "uv run --locked --only-dev ruff check --select I --fix .",
-  "uv run --locked --only-dev ruff format .",
-]
+description = "API のコードを整形する (ファイルを書き換える)"
+run = "cargo fmt"
 
 [tasks.lint-web]
 dir = "{{config_root}}/web"
@@ -101,37 +92,29 @@ pnpm run dev
 [tasks.check-runtime]
 dir = "{{config_root}}/api"
 description = """
-本番と同じ手順 (deploy/stage.sh と deploy/build-venv.sh) で web UI をビルドして依存を入れ、API のモジュールと web UI のファイルが入ったことを確かめ、テスト (api/tests/) を実行する (CI の verify job と同じ)。web UI の型を作る web/src/api/openapi.json が API の schema と違えば、書き換えて失敗する (書き換えた file を commit する)。引数は pytest に渡す。pytest は api/ で動くので、引数のパスは api/ からの相対パスで書く (例: tests/test_settings.py)。
+本番と同じ手順 (deploy/stage.sh) で API の実行ファイルと web UI をビルドし、実行ファイルが既定の設定と web UI を読めることを確かめ、テスト (api/tests/) を実行する (CI の verify job と同じ)。web UI の型を作る web/src/api/openapi.json が API の schema と違えば、書き換えて失敗する (書き換えた file を commit する)。引数は cargo test に渡す (例: --test settings)。
 
-Debian 13 で root として実行する (apt で build 用のパッケージを入れる)。web UI をビルドする node が使う libatomic1 は、先に apt で入れておく (CI の verify job と同じ)。
+Debian 13 で実行する。テストの build が使う gcc と libc6-dev、web UI をビルドする node が使う libatomic1 は、先に apt で入れておく (CI の verify job と同じ)。
 """
 run = '''
 #!/usr/bin/env bash
 set -euo pipefail
 work="$(mktemp -d)"
 trap 'rm -rf "${work}"' EXIT
-bash ../deploy/stage.sh "${work}/stage"
-bash "${work}/stage/deploy/build-venv.sh" "${work}/stage" "${work}/.venv"
-"${work}/.venv/bin/python" -c 'import switch2_controller_api.main'
-# import は static/ が無いときだけ失敗するので、web UI のビルド結果が wheel に入ったかを別に確かめる
-"${work}/.venv/bin/python" -I -c 'import sys, importlib.resources as r; sys.exit(not r.files("switch2_controller_api").joinpath("static/index.html").is_file())'
-# web UI は API の型を web/src/api/openapi.json から作るので、API の schema と比べる。API は Linux でしか import
-# できないので、ここで書き出す。CI の checkout には .git が無いので、git diff ではなく内容で比べる
+bash ../deploy/stage.sh "${work}/stage" "$(uname -m)"
+# 実行ファイルが動き、隣の static/ に web UI が入ったことを、手元の環境変数によらない既定の設定で確かめる
+env -i "${work}/stage/switch2-controller-api" check
+# web UI は API の型を web/src/api/openapi.json から作るので、API の schema と比べる。CI の checkout には .git が無いので、
+# git diff ではなく内容で比べる
 openapi=../web/src/api/openapi.json
-"${work}/.venv/bin/python" -I -c 'import json, sys; from switch2_controller_api.main import app; sys.stdout.write(json.dumps(app.openapi(), ensure_ascii=False, indent=2) + "\n")' > "${work}/openapi.json"
+cargo run --quiet --locked --bin openapi > "${work}/openapi.json"
 openapi_status=0
 if ! diff -u "${openapi}" "${work}/openapi.json"; then
   cp "${work}/openapi.json" "${openapi}"
   echo "web/src/api/openapi.json did not match the API schema and was rewritten; commit it" >&2
   openapi_status=1
 fi
-# import しないモジュールの依存の欠けも、package の metadata から検出する
-"${work}/.venv/bin/pip" check
-# テストは、本番と同じ venv に入れた API を、uv.lock の版と hash で足したテストの道具で動かす
-uv export --quiet --locked --only-group test --no-emit-project --emit-index-url --format requirements-txt --output-file "${work}/test-requirements.txt"
-# pip の版は uv.lock で固定するので、新しい版の問い合わせと案内を出させない
-"${work}/.venv/bin/pip" install --quiet --disable-pip-version-check --require-hashes -r "${work}/test-requirements.txt"
-"${work}/.venv/bin/python" -m pytest "$@"
+cargo test --quiet --locked "$@"
 exit "${openapi_status}"
 '''
 
@@ -149,8 +132,8 @@ run = "mise generate task-docs --inject --output README.md"
 description = """
 DEPLOY_HOST (ssh の接続先) に API を入れて起動し直し、要求に応えるまで確かめる。
 
-接続先は Debian 13 で、Bluetooth のアダプタを持ち、ssh のユーザーがパスワードなしで sudo を使えること。
-送るのは git で追跡している file (未 commit の変更を含む) と、それから手元でビルドした web UI で、送った revision と中身の tree の hash を接続先の /opt/switch2-controller-api/.venv/REVISION に残す。
+接続先は Debian 13 (x86_64 か aarch64) で、Bluetooth のアダプタを持ち、ssh のユーザーがパスワードなしで sudo を使えること。
+送るのは、git で追跡している file (未 commit の変更を含む) から手元でビルドした API の実行ファイルと web UI と、deploy/ の file で、送った revision と中身の tree の hash を接続先の /opt/switch2-controller-api/current/REVISION に残す。
 """
 run = '''
 #!/usr/bin/env bash
@@ -166,7 +149,9 @@ snapshot="$(git stash create)"
 commit="${snapshot:-$(git rev-parse HEAD)}"
 mkdir "$work/source"
 git archive "$commit" | tar -x -C "$work/source"
-bash "$work/source/deploy/stage.sh" "$work/stage"
+# 実行ファイルは接続先の CPU 向けにビルドする。出力 (login の設定が出すものが混ざりうる) は stage.sh が CPU の名前か確かめる
+machine="$(ssh "$DEPLOY_HOST" uname -m)"
+bash "$work/source/deploy/stage.sh" "$work/stage" "$machine"
 # -dirty は送った中身に未 commit の変更があったか (取り出した後の作業ツリーではなく)。変更の中身を見分けられるよう、
 # 送った tree の hash も残す
 described="$(git describe --always "$commit${snapshot:+^1}")${snapshot:+-dirty}"
@@ -222,14 +207,12 @@ exit "${failed}"
 ASTRO_TELEMETRY_DISABLED = "1"
 
 [hooks]
-# api/.venv はここでは作らない: uv sync が古い api/uv.lock を書き換えると CI の `uv run --locked` が不整合を検出できなくなる。
-# api/.venv は、最初に --locked で uv を動かす mise run lint か prek の hook が api/uv.lock どおりに作る
 postinstall = "prek install"
 
 [settings]
 lockfile = true
 # 手元の mise use / mise upgrade 等がリモートの候補から版を選ぶとき、公開日を取得できる版のうち公開から 7 日未満のものを選ばない。
-# Renovate の更新の猶予は .github/renovate.json が参照する preset の minimumReleaseAge が、uv の依存の猶予は api/pyproject.toml の exclude-newer が担う
+# Renovate の更新の猶予は .github/renovate.json が参照する preset の minimumReleaseAge が担う
 minimum_release_age = "7d"
 
 # 手元でも CI の --locked と同じく mise.lock に無い版を拒否する。[settings] の locked はユーザーのグローバルな

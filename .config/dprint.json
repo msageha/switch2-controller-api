@@ -1,7 +1,7 @@
 {
   "excludes": [
     "../mise.lock",
-    "../api/uv.lock",
+    "../api/Cargo.lock",
     "../web/pnpm-lock.yaml",
     "../web/src/api/openapi.json"
   ],

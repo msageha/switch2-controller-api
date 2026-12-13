@@ -1,0 +1,38 @@
+[package]
+name = "switch2-controller-api"
+version = "0.1.0"
+edition = "2024"
+publish = false
+rust-version = "1.96"
+description = "Local REST API that drives a Nintendo Switch 2 as an emulated Pro Controller over Bluetooth"
+
+[dependencies]
+axum = "0.8.9"
+http-body-util = "0.1.5"
+libc = "0.2.191"
+rand = "0.10.4"
+serde = { version = "1.0.228", features = ["derive"] }
+serde_json = { version = "1.0.157", features = ["float_roundtrip"] }
+thiserror = "2.0.21"
+tokio = { version = "1.54.1", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+tower-http = { version = "0.7.1", features = ["fs"] }
+tracing = "0.1.44"
+tracing-subscriber = "0.3.23"
+utoipa = "6.0.0"
+zbus = "6.6.0"
+
+[dev-dependencies]
+futures-util = "0.3.34"
+proptest = "1.12.0"
+tower = { version = "0.5.3", features = ["util"] }
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+# 日本語の説明文は識別子を地の文で挙げるので、backtick を強いない
+doc_markdown = "allow"
+# 戻り値を捨てて困る関数 (Result 等) は型が #[must_use] を持つ。それ以外の getter に付けて回らない
+must_use_candidate = "allow"
+undocumented_unsafe_blocks = "warn"

@@ -1,0 +1,14 @@
+# cargo は作業 directory から上へ設定を探すので、どこから cargo を動かしても (Renovate を含む) 効くよう、リポジトリ直下に置く。
+
+# 本番の binary は musl の静的な binary にし、Rust に同梱の rust-lld で link する (手元が macOS でも C の toolchain が要らない)
+[target.x86_64-unknown-linux-musl]
+linker = "rust-lld"
+rustflags = ["-C", "linker-flavor=ld.lld"]
+
+[target.aarch64-unknown-linux-musl]
+linker = "rust-lld"
+rustflags = ["-C", "linker-flavor=ld.lld"]
+
+# Renovate の minimumReleaseAge と揃え、公開から 7 日未満の版を解決に使わない (Renovate の lockFileMaintenance にも効く)
+[registry]
+global-min-publish-age = "7 days"

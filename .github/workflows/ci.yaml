@@ -40,7 +40,7 @@ jobs:
           # renovate: depName=jdx/mise
           version: 2026.12.2
 
-      # lint hook (mise run lint) は uv の --locked で依存を入れるので、api/uv.lock と api/pyproject.toml の不整合もここで失敗する
+      # lint hook (mise run lint) は cargo の --locked で検査するので、api/Cargo.lock と api/Cargo.toml の不整合もここで失敗する
       - name: Run prek
         run: mise run pre-commit
 
@@ -57,9 +57,8 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
 
-  # 検査の hook は native library の要る依存 (dbus-python 等) を入れず、API を動かさないので、自動で merge される依存の
-  # 更新で本番の依存の build・import・要求の処理が壊れても prek job では検出できない。
-  # 本番の Debian 13 の system Python と apt のライブラリで build するよう、container で動かす
+  # 検査の hook は API を build して動かさないので、自動で merge される依存の更新で本番の binary の build や要求の処理が
+  # 壊れても prek job では検出できない。本番と同じ Debian 13 でテストを動かすよう、container で動かす
   verify:
     name: verify
     if: ${{ github.event.action != 'closed' }}
@@ -73,28 +72,27 @@ jobs:
         with:
           persist-credentials: false
 
-      # image には apt の package の一覧が無いので、deploy/build-venv.sh の apt-get install の前に取得する。
-      # mise-action は mise 本体を curl で取得する。web UI をビルドする node は libatomic を読む
+      # mise-action は mise 本体を curl で取得する。web UI をビルドする node は libatomic を読み、テストの build は gcc で link する
       - name: Prepare apt and curl
         run: |
           apt-get update -q
-          DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends curl ca-certificates libatomic1
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends curl ca-certificates libatomic1 gcc libc6-dev
 
-      # check-runtime が使うのは uv と、web UI をビルドする node・pnpm だけなので、ほかのツールと、それを前提にする
+      # check-runtime が使うのは rust と、web UI をビルドする node・pnpm だけなので、ほかのツールと、それを前提にする
       # postinstall の hook (prek install) を省く
       - name: Install mise
         uses: jdx/mise-action@3277a0f272901982804abc53abd93520db809be4 # v5.4.0
         with:
           # renovate: depName=jdx/mise
           version: 2026.12.2
-          install_args: uv node pnpm
+          install_args: rust node pnpm
         env:
           MISE_NO_HOOKS: "1"
 
-      - name: Build the runtime dependencies and run the tests
+      - name: Build the API and the web UI and run the tests
         run: mise run --skip-tools check-runtime
 
-  # 依存の wheel は architecture ごとに別なので、本番の host になりうる arm64 (Raspberry Pi 等) でも verify と同じ手順を実行する
+  # 本番の host になりうる arm64 (Raspberry Pi 等) でも、その CPU 向けの binary の build とテストを verify と同じ手順で実行する
   verify-arm64:
     name: verify (arm64)
     if: ${{ github.event.action != 'closed' }}
@@ -111,18 +109,18 @@ jobs:
       - name: Prepare apt and curl
         run: |
           apt-get update -q
-          DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends curl ca-certificates libatomic1
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends curl ca-certificates libatomic1 gcc libc6-dev
 
       - name: Install mise
         uses: jdx/mise-action@3277a0f272901982804abc53abd93520db809be4 # v5.4.0
         with:
           # renovate: depName=jdx/mise
           version: 2026.12.2
-          install_args: uv node pnpm
+          install_args: rust node pnpm
         env:
           MISE_NO_HOOKS: "1"
 
-      - name: Build the runtime dependencies and run the tests
+      - name: Build the API and the web UI and run the tests
         run: mise run --skip-tools check-runtime
 
   gitleaks:

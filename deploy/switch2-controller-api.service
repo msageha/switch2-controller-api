@@ -5,8 +5,8 @@ After=bluetooth.service network-online.target
 Wants=network-online.target
 
 [Service]
-# API は起動を終えると READY=1 を送る。起動の途中で終わる (設定の誤り等) と、systemctl start・restart が失敗する。
-# READY=1 は uvicorn が port を listen する前に送るので、listen の失敗 (port の衝突等) は start が成功した後に分かる
+# API は port を listen すると READY=1 を送る。起動の途中で終わる (設定の誤り・port の衝突等) と、systemctl start・restart が
+# 失敗する
 Type=notify
 User=switch2-controller
 WorkingDirectory=/opt/switch2-controller-api
@@ -16,25 +16,23 @@ EnvironmentFile=-/etc/switch2-controller-api.env
 # service の user だけが入れるようにする
 StateDirectory=switch2-controller-api
 StateDirectoryMode=0700
-ExecStart=/opt/switch2-controller-api/.venv/bin/uvicorn switch2_controller_api.main:app --host 0.0.0.0 --port 8000
+ExecStart=/opt/switch2-controller-api/current/switch2-controller-api
 # HID の L2CAP の PSM 17/19 (0x1001 未満) を bind するのに CAP_NET_BIND_SERVICE、
 # HCI の raw socket でデバイスクラスを書き換えるのに CAP_NET_RAW、
 # ペアリングで決まった link key を kernel の Bluetooth の管理 interface (MGMT) で受け取って kernel に戻し、Switch との残った接続を
 # 切るのに CAP_NET_ADMIN が要る。
 AmbientCapabilities=CAP_NET_ADMIN CAP_NET_BIND_SERVICE CAP_NET_RAW
 CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_BIND_SERVICE CAP_NET_RAW
-# SIGTERM は uvicorn だけに送る。終了処理が nuxbt の Manager の子プロセスを使うので、先に止めさせない。
-KillMode=mixed
 Restart=on-failure
 RestartSec=3
-# API の接続を見張る thread が 1 秒ごとに WATCHDOG=1 を送る。nuxbt の呼び出しや lock の待ちで止まって届かなくなると、
-# systemd が SIGABRT で止め、Restart=on-failure で起動し直す。controller の作り直しより長くする。作り直しは、古い process の
-# 終了と Switch との残った接続の切断をそれぞれ最大 5 秒待ち、こちらから接続する前に 2 秒待つ。作る途中で bluetoothd が応答
-# しなくなると、nuxbt の D-Bus の呼び出しの timeout で約 50 秒止まるので、合わせると 60 秒を超えうる。超えたときは systemd が
-# 起動し直す。
+# API の接続を見張る thread が 1 秒ごとに WATCHDOG=1 を送る。Bluetooth の呼び出しや lock の待ちで止まって届かなくなると、
+# systemd が SIGABRT で止め、Restart=on-failure で起動し直す。controller の作り直しより長くする。作り直しは、古い session の
+# 終了 (D-Bus の呼び出しの途中なら最大 10 秒) と Switch との残った接続の切断 (最大 5 秒) を待ち、こちらから接続する前に 2 秒
+# 待つ。作る途中で bluetoothd が応答しなくなると、D-Bus の呼び出しごとに期限 (問い合わせは 2 秒、アダプタの設定は 10 秒) まで
+# 待ち、合わせると 60 秒を超えうる。超えたときは systemd が起動し直す。
 WatchdogSec=60
-# watchdog の SIGABRT で止めたときに、止まった箇所として全 thread の traceback を journal に残す
-Environment=PYTHONFAULTHANDLER=1
+# panic したときに、止まった箇所として backtrace を journal に残す
+Environment=RUST_BACKTRACE=1
 
 [Install]
 # Requires= は bluetooth.service の stop を API に伝えるが start は伝えないので、bluetooth.service の start でも起動する

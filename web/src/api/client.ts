@@ -1,5 +1,5 @@
 /**
- * API (`api/src/switch2_controller_api/api.py`) の呼び出し。型は API の OpenAPI (`openapi.json`) から作る
+ * API (`api/src/api.rs`) の呼び出し。型は API の OpenAPI (`openapi.json`) から作る
  * (`schema.d.ts`、`pnpm run generate`)。
  */
 
@@ -22,7 +22,7 @@ const OUTCOME_UNKNOWN_STATUSES: ReadonlySet<number> = new Set([
   HTTP_GATEWAY_TIMEOUT,
 ]);
 
-/** FastAPI の誤りの応答の detail を読む。422 の detail は誤りの配列 (`{ loc, msg }`) になる。 */
+/** API の誤りの応答の detail を読む。422 の detail は誤りの配列 (`{ loc, msg }`) になる。 */
 function detailOf(body: unknown): string | null {
   if (typeof body !== "object" || body === null || !("detail" in body)) {
     return null;
