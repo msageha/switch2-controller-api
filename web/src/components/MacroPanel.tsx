@@ -39,7 +39,7 @@ function withDraftStorage<T>(operation: (storage: Storage) => T): T | undefined 
 }
 
 /** 複数の入力を、間の秒数ごと 1 回で送る macro。書式の誤りは API が行番号付きで返し、入力の結果に出る。 */
-export function MacroPanel({ send }: { send: InputQueue["send"] }) {
+export function MacroPanel({ queue }: { queue: InputQueue }) {
   const [macro, setMacro] = useState("");
   // 送り終えるまで次を受け付けない。続けて押すと同じ macro が 2 回積まれ、Switch で 2 回実行される
   const [sending, setSending] = useState(false);
@@ -75,7 +75,9 @@ export function MacroPanel({ send }: { send: InputQueue["send"] }) {
           return;
         }
         setSending(true);
-        send("マクロ", () => runMacro(macro)).finally(() => setSending(false));
+        queue
+          .send("マクロ", queue.stamp(), (epoch) => runMacro(macro, epoch))
+          .finally(() => setSending(false));
       }}
     >
       <div className="flex items-start justify-between gap-3">

@@ -12,7 +12,7 @@ import { type ConnectionChange, useConnectionChange } from "@/components/useConn
 import { type InputQueue, useInputQueue } from "@/components/useInputQueue";
 import { useMediaQuery } from "@/components/useMediaQuery";
 import { useStatus } from "@/components/useStatus";
-import { connectionHint, type ErrorDescription } from "@/lib/terms";
+import { connectionHint, type ErrorDescription, STOP_UNCONFIRMED_HINT } from "@/lib/terms";
 
 /** デスクトップ (64rem 以上) か、スマホなどの狭い画面か。 */
 type Layout = "desktop" | "mobile";
@@ -21,15 +21,23 @@ type Layout = "desktop" | "mobile";
 function ConnectionHint({
   status,
   changing,
+  stopUnconfirmed,
   onOpen,
 }: {
   status: Status;
   /** 接続を変える操作を送っていて、変えた後の状態をまだ読んでいない。 */
   changing: boolean;
+  /** 止めたかが分からない停止の値のままで、入力を受け付けていない。 */
+  stopUnconfirmed: boolean;
   /** 押したときに接続の設定を開く。デスクトップでは設定を横に出しているので渡さない。 */
   onOpen: (() => void) | null;
 }) {
-  const hint = changing ? "接続を変えています。しばらく待ってください。" : connectionHint(status);
+  let hint = connectionHint(status);
+  if (changing) {
+    hint = "接続を変えています。しばらく待ってください。";
+  } else if (stopUnconfirmed) {
+    hint = STOP_UNCONFIRMED_HINT;
+  }
   if (hint === null) {
     return null;
   }
@@ -67,8 +75,15 @@ function Panels({
 }) {
   const mobile = layout === "mobile";
   const showController = !mobile || view === "controller";
-  // 状態を読めない間は、前に読んだ接続のまま送ると、別の client が変えた接続へ届きうるので受け付けない
-  const acceptsInput = status.state === "connected" && !change.changing && !failed;
+  // 状態を読めない間は、接続しているかが分からないので受け付けない
+  const stopUnconfirmed =
+    queue.unconfirmedStopEpoch !== null && queue.unconfirmedStopEpoch === status.input_epoch;
+  const acceptsInput =
+    status.state === "connected" &&
+    !change.changing &&
+    !queue.stopping &&
+    !stopUnconfirmed &&
+    !failed;
   return (
     // スマホでは、コントローラーを画面の下に寄せて親指で届きやすくする
     <div
@@ -84,6 +99,7 @@ function Panels({
             changing={change.changing}
             onOpen={mobile ? onOpenConnection : null}
             status={status}
+            stopUnconfirmed={stopUnconfirmed}
           />
         )}
         <section
@@ -97,7 +113,7 @@ function Panels({
           </p>
           <fieldset className="min-w-0" disabled={!acceptsInput}>
             <legend className="sr-only">コントローラー</legend>
-            <ControllerPanel enabled={acceptsInput} epoch={queue.epoch} send={queue.send} />
+            <ControllerPanel enabled={acceptsInput} queue={queue} />
           </fieldset>
         </section>
         <section
@@ -106,7 +122,7 @@ function Panels({
         >
           <fieldset className="min-w-0" disabled={!acceptsInput}>
             <legend className="sr-only">マクロ</legend>
-            <MacroPanel send={queue.send} />
+            <MacroPanel queue={queue} />
           </fieldset>
         </section>
       </div>
@@ -151,10 +167,9 @@ function Workspace({
  * 接続の設定は上のバーから開く (コントローラーを大きく出すため)。
  */
 export function Dashboard() {
-  const queue = useInputQueue();
-  const { status, readSequence, error, refresh, lastRequestedSequence } = useStatus(queue.discard);
+  const { status, readSequence, error, refresh, lastRequestedSequence, inputEpoch } = useStatus();
+  const queue = useInputQueue(inputEpoch);
   const change = useConnectionChange({
-    runInOrder: queue.runInOrder,
     discard: queue.discard,
     readSequence,
     refresh,
@@ -171,7 +186,7 @@ export function Dashboard() {
       <TopBar
         failed={error !== null}
         onOpenConnection={mobile && status !== null ? openConnection : null}
-        onStop={() => queue.stop("入力の停止", clearInput)}
+        onStop={() => queue.stop("入力の停止", clearInput, refresh)}
         onViewChange={mobile ? setView : null}
         status={status}
         view={view}

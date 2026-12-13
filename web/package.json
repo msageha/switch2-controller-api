@@ -3,8 +3,9 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "astro dev",
-    "build": "astro build"
+    "generate": "openapi-typescript src/api/openapi.json --output src/api/schema.d.ts",
+    "dev": "pnpm run generate && astro dev",
+    "build": "pnpm run generate && astro build"
   },
   "dependencies": {
     "@astrojs/react": "^7.0.0",
@@ -20,6 +21,7 @@
     "@types/node": "^26.6.11",
     "@types/react": "^19.2.18",
     "@types/react-dom": "^19.2.7",
+    "openapi-typescript": "^7.13.0",
     "typescript": "^5.9.3"
   },
   "engines": {

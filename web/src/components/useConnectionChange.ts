@@ -12,7 +12,7 @@ export interface ConnectionChange {
   error: ErrorDescription | null;
   /** 変えた後の状態を読むまでは true。その間の表示は操作の前の接続のままなので、入力を受け付けない。 */
   changing: boolean;
-  /** 操作を、それまでに押した入力の後に送り、状態を読み直す。送っている最中は何もしない。 */
+  /** まだ送っていない入力を捨てて操作を送り、状態を読み直す。送っている最中は何もしない。 */
   run: (action: ConnectionAction, request: () => Promise<void>) => void;
 }
 
@@ -23,16 +23,14 @@ export interface ConnectionChange {
  * 送っていた読み取りの連番を残し (操作を送っている間は Infinity)、それより後に送った要求で状態を読むまでは changing にする。
  */
 export function useConnectionChange({
-  runInOrder,
   discard,
   readSequence,
   refresh,
   lastRequestedSequence,
 }: {
-  runInOrder: InputQueue["runInOrder"];
   discard: InputQueue["discard"];
   readSequence: number;
-  refresh: () => Promise<void>;
+  refresh: () => Promise<unknown>;
   lastRequestedSequence: () => number;
 }): ConnectionChange {
   const [pending, setPending] = useState<ConnectionAction | null>(null);
@@ -47,9 +45,10 @@ export function useConnectionChange({
     setError(null);
     setChangedAfter(Number.POSITIVE_INFINITY);
     try {
-      // まだ送っていない入力は、変える前の接続に向けて押したものなので送らない (送っている最中のものの後に送る)
+      // まだ送っていない入力は、変える前の接続に向けて押したものなので送らない。送っている最中の入力は待たない
+      // (変えた後に API に届いても、input_epoch が変わっているので API が断る)
       discard();
-      await runInOrder(request);
+      await request();
     } catch (cause) {
       setError(describeError(cause, "write"));
     } finally {

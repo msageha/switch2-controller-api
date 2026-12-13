@@ -1,7 +1,15 @@
 from typing import Annotated, Any, cast
 
-from fastapi import APIRouter, Depends, Request, Response
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidateAs
+from fastapi import APIRouter, Depends, Request
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    ValidateAs,
+    field_validator,
+)
+from pydantic.json_schema import SkipJsonSchema
 
 from switch2_controller_api.controller import (
     MAX_PENDING_INPUT_SECONDS,
@@ -81,6 +89,13 @@ class StatusResponse(BaseModel):
             f"{MAX_PENDING_INPUT_SECONDS:.0f} を超えている間、入力は 429 で断られる"
         )
     )
+    input_epoch: str | None = Field(
+        description=(
+            "入力を送ってよい状態の識別子。接続が替わったとき (同じ Switch への再接続と API の起動し直しを含む) と、"
+            "/api/clear で入力を止めたときに変わる。入力に付けて送ると、その後に変わっていれば送らずに 409 を返す。"
+            "接続していなければ null"
+        )
+    )
     bluetooth: BluetoothStatusResponse | None = Field(
         description=(
             "BlueZ から読んだ状態 (switch_bonded は、この API が残した link key も含む)。bluetoothd に問い合わせられないときは null"
@@ -96,14 +111,35 @@ class ReconnectRequest(BaseModel):
     )
 
 
-class PressRequest(BaseModel):
+class _InputRequest(BaseModel):
+    # 確かめないのは省いたときだけにする。null は接続していないときに読んだ値で、それを付けた入力を照合せずに積むと、
+    # その後に接続した Switch へ届く
+    input_epoch: str | SkipJsonSchema[None] = Field(
+        default=None,
+        description=(
+            "入力を作ったときに読んだ input_epoch (/api/status か /api/clear の応答)。今の値と違えば、送らずに 409 を返す"
+            " (入力を作った後に接続が替わったか、入力が止められた)。省くと確かめない。null は受け付けない"
+        ),
+    )
+
+    @field_validator("input_epoch", mode="before")
+    @classmethod
+    def _reject_null(cls, value: object) -> object:
+        if value is None:
+            raise ValueError(
+                "input_epoch must be a string; omit it to send without the check"
+            )
+        return value
+
+
+class PressRequest(_InputRequest):
     buttons: list[Button] = Field(min_length=1, description="同時に押すボタン")
     duration: float = Field(
         default=0.1, gt=0, le=MAX_STEP_SECONDS, description="押し続ける秒数"
     )
 
 
-class StickRequest(BaseModel):
+class StickRequest(_InputRequest):
     stick: Stick = Field(description="倒すスティック")
     x: int = Field(ge=-100, le=100, description="右が正")
     y: int = Field(ge=-100, le=100, description="上が正")
@@ -112,7 +148,7 @@ class StickRequest(BaseModel):
     )
 
 
-class MacroRequest(BaseModel):
+class MacroRequest(_InputRequest):
     # 書式の誤りを、ほかの検証の誤りと同じ形の 422 で返すよう、文字列として検証した後に組み直す
     macro: Annotated[
         Macro,
@@ -145,17 +181,31 @@ class QueuedResponse(BaseModel):
     )
 
 
+class ClearRequest(_InputRequest):
+    pass
+
+
+class ClearResponse(BaseModel):
+    input_epoch: str | None = Field(
+        description="止めた後の input_epoch。この後に作る入力に付ける。接続していなければ null"
+    )
+
+
 class ErrorResponse(BaseModel):
     detail: str = Field(description="失敗の理由")
 
 
 _INPUT_NOT_ACCEPTED: dict[int | str, dict[str, Any]] = {
-    409: {"model": ErrorResponse, "description": "Switch に接続していない"},
+    409: {
+        "model": ErrorResponse,
+        "description": "Switch に接続していない。または input_epoch が今の値と違う",
+    },
     429: {
         "model": ErrorResponse,
         "description": (
             f"実行を待つ入力が {MAX_PENDING_INPUT_SECONDS:.0f} 秒分を超えている。"
-            "Retry-After の秒数だけ待つか、/api/clear で捨ててから送り直す"
+            "Retry-After の秒数だけ待って送り直すか、/api/clear で捨てる"
+            " (clear すると input_epoch が変わるので、input_epoch を付けるなら clear の応答の値で入力を作り直す)"
         ),
         "headers": {
             "Retry-After": {
@@ -262,7 +312,8 @@ def disconnect(controller: ControllerDep) -> StatusResponse:
 def press(*, controller: ControllerDep, body: PressRequest) -> QueuedResponse:
     return QueuedResponse(
         macro_id=controller.send_macro(
-            press_macro(body.buttons, duration=body.duration)
+            press_macro(body.buttons, duration=body.duration),
+            input_epoch=body.input_epoch,
         )
     )
 
@@ -270,20 +321,46 @@ def press(*, controller: ControllerDep, body: PressRequest) -> QueuedResponse:
 @router.post("/stick", status_code=202, tags=["input"], responses=_INPUT_NOT_ACCEPTED)
 def stick(*, controller: ControllerDep, body: StickRequest) -> QueuedResponse:
     macro = stick_macro(body.stick, x=body.x, y=body.y, duration=body.duration)
-    return QueuedResponse(macro_id=controller.send_macro(macro))
+    return QueuedResponse(
+        macro_id=controller.send_macro(macro, input_epoch=body.input_epoch)
+    )
 
 
 @router.post("/macro", status_code=202, tags=["input"], responses=_INPUT_NOT_ACCEPTED)
 def macro(*, controller: ControllerDep, body: MacroRequest) -> QueuedResponse:
-    return QueuedResponse(macro_id=controller.send_macro(body.macro))
+    return QueuedResponse(
+        macro_id=controller.send_macro(body.macro, input_epoch=body.input_epoch)
+    )
 
 
-@router.post("/clear", status_code=202, response_class=Response, tags=["input"])
-def clear(controller: ControllerDep) -> Response:
+@router.post(
+    "/clear",
+    status_code=202,
+    tags=["input"],
+    responses={
+        409: {
+            "model": ErrorResponse,
+            "description": (
+                "input_epoch が今の値と違う (読んだ後に止められたか、接続が替わった。接続していないときを含む)。止めずに断る"
+            ),
+        }
+    },
+)
+def clear(
+    *, controller: ControllerDep, body: ClearRequest | None = None
+) -> ClearResponse:
     """
-    実行中と待ち行列の入力を捨て、押している入力を離す。接続は保つ。
+    実行中と待ち行列の入力を捨て、押している入力を離す。接続は保つ。input_epoch が変わるので、止める前に作った入力は
+    input_epoch を付けて送ると断られる。body は省略できる。
 
-    Switch に接続していなければ何もしない (積んだ入力は切断のときに捨てている)。
+    input_epoch を付けると、その値のときだけ止める。止めたかが分からない失敗 (応答が届かない等) の後に同じ値で送り直すと、
+    前の要求が処理済みなら 409、まだなら止め、後から届いた前の要求は値が合わずに何もしない。
+
+    Switch に接続していなければ何もせず、input_epoch を null で返す (積んだ入力は切断のときに捨てている)。input_epoch を
+    付けていれば 409 を返す。
     """
-    controller.clear_input()
-    return Response(status_code=202)
+    return ClearResponse(
+        input_epoch=controller.clear_input(
+            input_epoch=body.input_epoch if body is not None else None
+        )
+    )
