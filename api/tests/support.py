@@ -49,6 +49,28 @@ OTHER_SWITCH = "11:22:33:44:55:66"
 BONDED_SWITCH = "77:88:99:AA:BB:CC"
 # テストの API が使う RETRY_INTERVAL (設定の既定値)
 RETRY_INTERVAL = 60
+# README「入力」の、API のボタン・スティックの名前と、macro に書く同じ入力の名前 (README は同じ順に並べる)
+BUTTON_INPUTS = {
+    "a": "A",
+    "b": "B",
+    "x": "X",
+    "y": "Y",
+    "l": "L",
+    "r": "R",
+    "zl": "ZL",
+    "zr": "ZR",
+    "plus": "PLUS",
+    "minus": "MINUS",
+    "home": "HOME",
+    "capture": "CAPTURE",
+    "l3": "L_STICK_PRESS",
+    "r3": "R_STICK_PRESS",
+    "up": "DPAD_UP",
+    "down": "DPAD_DOWN",
+    "left": "DPAD_LEFT",
+    "right": "DPAD_RIGHT",
+}
+STICK_INPUTS = {"left": "L_STICK", "right": "R_STICK"}
 # D-Bus の呼び出しの既定の timeout (dbus-python)
 _DBUS_DEFAULT_TIMEOUT = 25.0
 # API が controller を作り終えるのを待ち続ける退行でも、テストが止まらずに失敗するまでの秒数と、そのときに置く理由
@@ -471,6 +493,11 @@ class ApiClient:
 
 # conftest.py の api fixture が返す、API を起動する context manager
 type StartApi = Callable[..., AbstractContextManager[ApiClient]]
+# conftest.py の start_fresh_api・start_connected_api fixture が返す、API と偽物の状態を新しく作る context manager
+type StartFreshApi = Callable[..., AbstractContextManager[tuple[ApiClient, Switches]]]
+type StartConnectedApi = Callable[
+    [], AbstractContextManager[tuple[ApiClient, Switches]]
+]
 
 
 def status(client: ApiClient) -> dict[str, Any]:

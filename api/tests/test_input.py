@@ -3,13 +3,17 @@
 """
 
 import pytest
+from hypothesis import given, strategies as st
 
 from tests.support import (
     BONDED_SWITCH,
+    BUTTON_INPUTS,
     PAIRED_SWITCH,
     RETRY_INTERVAL,
+    STICK_INPUTS,
     ApiClient,
     StartApi,
+    StartConnectedApi,
     Switches,
     executed_steps,
     status,
@@ -321,3 +325,122 @@ def test_invalid_input_is_not_echoed_in_the_error(connected: ApiClient) -> None:
     )
     assert response.status_code == 422
     assert all("input" not in error for error in response.json()["detail"])
+
+
+# 押す・倒す秒数として受け付ける値 (0 より大きく 60 以下) と、受け付けない値
+DURATIONS = st.floats(min_value=0, max_value=60, exclude_min=True)
+INVALID_DURATIONS = st.floats(max_value=0, allow_infinity=False) | st.floats(
+    min_value=60, exclude_min=True, allow_infinity=False
+)
+# スティックの値として受け付けない整数 (-100〜100 の外)
+BEYOND_100 = st.integers(min_value=101) | st.integers(max_value=-101)
+
+
+@given(
+    buttons=st.lists(st.sampled_from(list(BUTTON_INPUTS)), min_size=1),
+    duration=DURATIONS,
+)
+def test_press_holds_any_buttons_for_any_duration_up_to_60_seconds(
+    *, start_connected_api: StartConnectedApi, buttons: list[str], duration: float
+) -> None:
+    with start_connected_api() as (client, switches):
+        response = client.post(
+            "/api/press", json={"buttons": buttons, "duration": duration}
+        )
+        assert response.status_code == 202
+        steps = executed_steps(*switches.sent)
+    assert steps[0] == (frozenset(BUTTON_INPUTS[b] for b in buttons), duration)
+    # 押した後は離し、ほかの入力を入れない。離している行の数と秒数は README が定めない
+    assert {inputs for inputs, _ in steps[1:]} == {RELEASED}
+
+
+@given(
+    buttons=st.lists(st.sampled_from(list(BUTTON_INPUTS)), min_size=1),
+    duration=INVALID_DURATIONS,
+)
+def test_press_for_a_duration_out_of_range_returns_422(
+    *, start_connected_api: StartConnectedApi, buttons: list[str], duration: float
+) -> None:
+    with start_connected_api() as (client, switches):
+        response = client.post(
+            "/api/press", json={"buttons": buttons, "duration": duration}
+        )
+        assert response.status_code == 422
+        assert switches.sent == []
+
+
+@given(
+    buttons=st.lists(st.text(max_size=10), min_size=1).filter(
+        lambda buttons: not set(buttons) <= BUTTON_INPUTS.keys()
+    )
+)
+def test_press_with_an_unknown_button_returns_422(
+    *, start_connected_api: StartConnectedApi, buttons: list[str]
+) -> None:
+    with start_connected_api() as (client, switches):
+        assert client.post("/api/press", json={"buttons": buttons}).status_code == 422
+        assert switches.sent == []
+
+
+@given(
+    stick=st.sampled_from(list(STICK_INPUTS)),
+    x=st.integers(-100, 100),
+    y=st.integers(-100, 100),
+    duration=DURATIONS,
+)
+def test_stick_tilts_to_any_position_for_any_duration_up_to_60_seconds(
+    *,
+    start_connected_api: StartConnectedApi,
+    stick: str,
+    x: int,
+    y: int,
+    duration: float,
+) -> None:
+    with start_connected_api() as (client, switches):
+        response = client.post(
+            "/api/stick", json={"stick": stick, "x": x, "y": y, "duration": duration}
+        )
+        assert response.status_code == 202
+        steps = executed_steps(*switches.sent)
+    assert steps[0] == (
+        frozenset({f"{STICK_INPUTS[stick]}@{x:+04d}{y:+04d}"}),
+        duration,
+    )
+    assert {inputs for inputs, _ in steps[1:]} == {RELEASED}
+
+
+@given(
+    stick=st.sampled_from(list(STICK_INPUTS)),
+    position=st.tuples(BEYOND_100, st.integers())
+    | st.tuples(st.integers(), BEYOND_100),
+)
+def test_stick_beyond_100_returns_422(
+    *, start_connected_api: StartConnectedApi, stick: str, position: tuple[int, int]
+) -> None:
+    x, y = position
+    with start_connected_api() as (client, switches):
+        response = client.post("/api/stick", json={"stick": stick, "x": x, "y": y})
+        assert response.status_code == 422
+        assert switches.sent == []
+
+
+@given(
+    stick=st.sampled_from(list(STICK_INPUTS)),
+    x=st.integers(-100, 100),
+    y=st.integers(-100, 100),
+    duration=INVALID_DURATIONS,
+)
+def test_stick_for_a_duration_out_of_range_returns_422(
+    *,
+    start_connected_api: StartConnectedApi,
+    stick: str,
+    x: int,
+    y: int,
+    duration: float,
+) -> None:
+    with start_connected_api() as (client, switches):
+        response = client.post(
+            "/api/stick", json={"stick": stick, "x": x, "y": y, "duration": duration}
+        )
+        assert response.status_code == 422
+        assert switches.sent == []
