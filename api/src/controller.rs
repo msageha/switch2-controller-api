@@ -157,6 +157,9 @@ pub struct Controller {
     /// 再接続の対象と mode と link key を残す file。書くのは接続を変える操作 (`operation` の lock を持つ) だけで、書く間に
     /// `state` の lock を持たない
     target_file: Mutex<Option<SavedTargetFile>>,
+    /// kernel の link key の一覧 (Load Link Keys は一覧を置き換える) への書き込みを 1 つずつにする。並べると、前の対象の
+    /// key で今の対象の key を置き換えうる
+    kernel_link_keys: Mutex<()>,
     stopped: Mutex<bool>,
     stop_requested: Condvar,
     link_keys_closing: AtomicBool,
@@ -275,6 +278,7 @@ impl Controller {
             operation: Mutex::new(()),
             state: Mutex::new(state),
             target_file: Mutex::new(target_file),
+            kernel_link_keys: Mutex::new(()),
             stopped: Mutex::new(false),
             stop_requested: Condvar::new(),
             link_keys_closing: AtomicBool::new(false),
@@ -326,8 +330,7 @@ impl Controller {
                 lock(&self.state).record(&Snapshot { index, state: stopped });
             }
         }
-        // ペアリングで決まった key は接続を終えるより先に届くので、session を止めてから、届いた key を受け取り切って保存する。
-        // 受け取りは key を戻すときに operation の lock を取るので、lock を離してから待つ
+        // ペアリングで決まった key は接続を終えるより先に届くので、session を止めてから、届いた key を受け取り切って保存する
         if let Some(receiver) = receiver {
             self.link_keys_closing.store(true, Ordering::SeqCst);
             receiver.join().expect("the link key receiver does not panic");
@@ -378,7 +381,7 @@ impl Controller {
             ));
         };
         let bonded = self.has_link_key(address)?;
-        {
+        let previous = {
             let mut state = lock(&self.state);
             // bluetoothd の応答を待つ間に接続を終えた Switch も切らないよう、待った後の状態で決める
             let (_, connection_state) = state.refresh();
@@ -392,7 +395,11 @@ impl Controller {
             state.mode = ConnectionMode::Reconnect;
             // 接続し直すよう頼まれたときは、それまでに失敗が続いていても、失敗の直後から早く試し直す
             state.reconnect_retry_interval = MIN_RETRY_INTERVAL;
-        }
+            state.attaching = true;
+            // 対象を変えた後に前の controller が入力を受け付けないよう、同じ lock で外す
+            state.session.take()
+        };
+        stop_session(previous);
         self.save_target();
         self.attach(session_target(Some(address), bonded))?;
         Ok(())
@@ -401,13 +408,22 @@ impl Controller {
     /// 接続を切り、/api/reconnect か /api/pair を送るまで接続しない。再接続の対象は残す。
     pub fn disconnect(&self) {
         let _operation = lock(&self.operation);
-        {
+        let previous = {
             let mut state = lock(&self.state);
             state.refresh();
+            // 切断を受けた後に入力を受け付けないよう、mode を変える前に外す
+            state.session.take()
+        };
+        let stopped = stop_session(previous);
+        {
+            let mut state = lock(&self.state);
+            // 止めるまでにペアリングを終えた Switch も再接続の対象に写してから、接続を止める
+            if let Some((index, stopped)) = stopped {
+                state.record(&Snapshot { index, state: stopped });
+            }
             state.mode = ConnectionMode::Stopped;
         }
         self.save_target();
-        self.detach();
     }
 
     /// 実行中と待ち行列の入力を捨て、押している入力を離し、新しい input_epoch を返す。
@@ -616,6 +632,7 @@ impl Controller {
             // Switch は、こちらからの接続にも待ち受けへの接続にも、覚えている key で認証を求める。kernel はペアリングした
             // 接続が切れると key を消し、bluetoothd は起動すると kernel の key の一覧を置き換えるので、残した key を戻す。
             // 前の接続を切る前に戻すと、その接続の後始末で kernel が消す
+            let _kernel_link_keys = lock(&self.kernel_link_keys);
             let key = lock(&self.state).link_key_for(address, adapter.address);
             if let Some(key) = key {
                 self.bluetooth.load_link_key(adapter.index(), address, &key)?;
@@ -656,9 +673,8 @@ impl Controller {
     }
 
     fn apply_link_key_event(&self, event: &LinkKeyEvent) {
-        // key を戻すときは、kernel の key の一覧を置き換える controller の作り直しと 1 つずつにする。並べると、前の対象の
-        // key で今の対象の key を置き換えうる
-        let _operation = event.key.is_none().then(|| lock(&self.operation));
+        // 戻すときは、戻す key と相手を、kernel の key の一覧への書き込みと 1 つずつに決める
+        let _kernel_link_keys = event.key.is_none().then(|| lock(&self.kernel_link_keys));
         let (adapter, key) = {
             let mut state = lock(&self.state);
             // ほかのアダプタの key は、そのアダプタでしか使えない
