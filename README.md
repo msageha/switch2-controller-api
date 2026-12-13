@@ -16,7 +16,8 @@ flowchart LR
 ## 動かす環境
 
 - x86_64 か arm64 (64-bit) の Debian 13 と、Bluetooth Classic (BR/EDR) に対応したアダプタ 1 つ。32-bit の ARM では、nuxbt の依存 (PyQt6) に入れられる wheel が無いので動きません。BLE は使いません。アダプタが複数あると、API は BlueZ の path の順で最初のアダプタ (通常は `hci0`) を使います。ホストの起動や抜き差しで `hci` の番号が入れ替わると、ペアリングしたアダプタと食い違います。
-- input plugin が HID の L2CAP の PSM を先に取らないよう、BlueZ の plugin をすべて外して bluetoothd を動かすので、ほかの Bluetooth 機器 (キーボード等) と同じホストでは使えません。専用の VM などで動かします。
+- input plugin が HID の L2CAP の PSM を先に取らないよう、BlueZ の plugin をすべて外して bluetoothd を動かすので、ほかの Bluetooth 機器 (キーボード等) と同じホストでは使えません。専用の VM などで動かします。API は再接続の対象の link key を持っていれば、controller を作るたびに、kernel が持つアダプタの link key をその key だけに置き換えるので、BlueZ が key を保存したほかの機器は、bluetoothd が起動し直すまで認証できません (「接続」)。
+- アダプタの firmware はホストに入れておきます。deploy は入れません。たとえば Realtek のアダプタは、Debian の `firmware-realtek` (apt の `non-free-firmware`) が要ります。
 - LXC などネットワーク名前空間を分けたコンテナでは動きません。カーネルは Bluetooth のソケットをホストのネットワーク名前空間でしか作らせないためです。
 
 ## デプロイ
@@ -83,14 +84,16 @@ API は bluetoothd の起動 (bluez の更新による起動し直しを含む) 
 | 再接続の対象の Switch へ接続し直す (`mode` は `reconnect`)。`switch_address` を渡すと、その Switch を対象にする (body は省略可)。link key の無い Switch には待ち受けを作り直す。接続中に link key の無い Switch へ送ると `409` | `POST /api/reconnect`  |
 | 切断し、`/api/reconnect` か `/api/pair` を送るまで接続しない (`mode` は `stopped`)。再接続の対象は残す                                                                                                                         | `POST /api/disconnect` |
 
-再接続の対象が替わるのは、ペアリングの待ち受けに最初に接続したときと、`/api/reconnect` で address を渡したときだけです。`mode` が `reconnect` の待ち受けに対象と別の Switch が接続すると、入力を受け付けずに (`state` は `connecting` のまま) その Switch を切り、対象を待ち続けます。別の本体へ切り替えるときは `/api/pair` を使います。
+再接続の対象が替わるのは、ペアリングの待ち受けに最初に接続したときと、`/api/reconnect` で address を渡したときだけです。`mode` が `reconnect` の待ち受けに対象と別の Switch が接続すると、入力を受け付けずに (`state` は `connecting` のまま) その Switch を切り、対象を待ち続けます。別の本体へ切り替えるときは `/api/pair` を使います。`/api/reconnect` で address を渡して、BlueZ が key を保存した本体 (Switch 1 等) へ切り替えると、API がほかの本体の key を kernel に戻した後は、bluetoothd が起動し直すまで認証できません。
 
-対象と `mode` は `/var/lib/switch2-controller-api/reconnect-target.json` に残し、API が起動し直しても (watchdog などによる自動の起動し直しを含む) 使います。`/api/disconnect` で止めたこと (`stopped`) も続きます。対象を残していないとき (最初の起動等) は、`SWITCH_ADDRESS` の Switch を対象にします。この file を読めないと API は起動せず、journal にその path を出します。file を消すと、対象と `mode` を忘れて起動します (`mode` は `reconnect`)。書き込めないとき (disk の不具合等) は journal に理由を出し、書けるまで書き直します。
+Switch 2 はペアリングで No Bonding を指定するので、kernel はペアリングで決まった link key を接続が切れると消し、BlueZ も保存しません。Switch 2 は key を覚えていて、こちらからの接続にも待ち受けへの接続にもその key で認証を求めるので、API はペアリングで決まった key を kernel から受け取って残し、controller を作るたびに kernel に戻します。前の接続が残っていれば、先に切ります (残ったまま接続し直すと、Switch は入力を受け付けません)。作った controller がこちらから接続するときは、接続が無いことを確かめてから 2 秒待ちます (こちらが接続を切った直後に接続すると、Switch は接続を切ります)。こちらから接続したときは、Switch が player 番号を決めるまで `state` は `reconnecting` で、入力は `409` で断ります。
 
-接続が切れると、nuxbt が同じ Switch へ 2 回まで再接続を試し (`state` は `reconnecting`)、失敗すると待ち受け (`connecting`) に移ります。その後の動きは、再接続の対象の link key を BlueZ が保存しているか (`/api/status` の `bluetooth.switch_bonded`) で変わります。
+対象と `mode` と、対象の link key は `/var/lib/switch2-controller-api/reconnect-target.json` に残し、API が起動し直しても (watchdog などによる自動の起動し直しを含む) 使います。link key があればその Switch を操作できるので、この file と directory は service の user だけが読めます。`/api/disconnect` で止めたこと (`stopped`) も続きます。対象を残していないとき (最初の起動等) は、`SWITCH_ADDRESS` の Switch を対象にします。この file を読めないと API は起動せず、journal にその path を出します。file を消すと、対象と `mode` と link key を忘れて起動します (`mode` は `reconnect`)。書き込めないとき (disk の不具合等) は journal に理由を出し、書けるまで書き直します。対象を替えると、前の対象の link key は file から消えます。アダプタを替えたときは、Switch が新しいアダプタを知らないので `/api/pair` で再ペアリングします。
 
-- 保存しているとき: `RETRY_INTERVAL` 秒ごとに controller を作り直し、こちらから再接続を試します。
-- 保存していないとき: こちらからは接続せず、待ち受けを続けて本体からの再接続・再ペアリングを待ちます。Switch 2 はペアリングで No Bonding を指定するので、BlueZ は link key を保存せず、こちらから接続しても認証できません。本体から接続してこなければ、「持ちかた/順番を変える」を開いて再ペアリングし、ペアリングの手順 3 と同じく `a` を 1 回押して画面を閉じます。
+接続が切れると、nuxbt が同じ Switch へ 2 回まで再接続を試し (`state` は `reconnecting`)、失敗すると待ち受け (`connecting`) に移ります。その後の動きは、再接続の対象の link key を API か BlueZ が持っているか (`/api/status` の `bluetooth.switch_bonded`) で変わります。
+
+- 持っているとき (ペアリングした Switch): `RETRY_INTERVAL` 秒ごとに controller を作り直し、こちらから再接続を試します。アダプタによっては、こちらからの接続の多くを Switch が直後に切るので、つながるまで何回か試すことがあります。
+- 持っていないとき (ペアリングの前に `SWITCH_ADDRESS` や `/api/reconnect` で対象を決めた等): こちらからは接続せず、待ち受けを続けて本体からの再接続・再ペアリングを待ちます。こちらから接続しても認証できないためです。本体から接続してこなければ、「持ちかた/順番を変える」を開いて再ペアリングし、ペアリングの手順 3 と同じく `a` を 1 回押して画面を閉じます。
 
 controller の process が落ちると `state` は `crashed` になり、理由を `error` に残します。例外で終わったときは、例外の型と message を `error` に、traceback を journal に残します。`mode` が `pairing` か、再接続の対象があれば、`RETRY_INTERVAL` 秒以内に controller を作り直します。
 
@@ -145,7 +148,7 @@ mise install  # mise.lock で固定した版のツールを入れ、git hook (pr
 
 main を checkout したままの `git commit` は hook が止めるので、作業はブランチで行います。commit 時の hook は整形 (dprint・ruff)・lint (ruff・shellcheck・jactionlint・zizmor・typos)・staged の差分の secret スキャン (gitleaks)・commit message の検査 (commitlint、Conventional Commits) を行います。CI (`.github/workflows/`) は PR ごとに同じ hook を全ファイルに実行し、x86_64 と arm64 の Debian 13 の container で本番と同じ手順による依存の build・import・テスト (`mise run check-runtime`)、全履歴の secret スキャン、PR タイトルの検査も行います。
 
-テスト (`tests/`) は、API に HTTP の要求を送って確かめます (uvicorn の `Server` で起動するものを含む)。Bluetooth の向こう側にあたる、nuxbt が起動する process (controller を管理する process、ペアリングを承認する agent、状態を共有する Manager、controller ごとの process) と、bluetoothd との D-Bus の接続 (`dbus.SystemBus`) は偽物に置き換えるので、Switch とアダプタは要りません。HTTP から作れない controller の process の失敗と、設定の検証は、それぞれの入口 (`tests/test_controller_process.py`・`tests/test_settings.py`) から確かめます。unit の起動コマンド (uvicorn の CLI) と、nuxbt の process の起動・agent の BlueZ への登録 (D-Bus と GLib の main loop) は、テストを通らず、deploy の最後の確認で確かめます。nuxbt が依存する dbus-python と PyGObject は Linux でしか build できないので、手元の検査は dev の依存 (ruff) だけで行い、テストは `mise run check-runtime` (CI と同じく Debian 13 で root) で実行します。
+テスト (`tests/`) は、API に HTTP の要求を送って確かめます (uvicorn の `Server` で起動するものを含む)。Bluetooth の向こう側にあたる、nuxbt が起動する process (controller を管理する process、ペアリングを承認する agent、状態を共有する Manager、controller ごとの process) と、bluetoothd との D-Bus の接続 (`dbus.SystemBus`)、link key の受け取りと kernel への戻し・接続の切断に使う kernel の Bluetooth の管理 interface (MGMT) は偽物に置き換えるので、Switch とアダプタは要りません。HTTP から作れない controller の process の失敗と、設定の検証は、それぞれの入口 (`tests/test_controller_process.py`・`tests/test_settings.py`) から確かめます。unit の起動コマンド (uvicorn の CLI) と、nuxbt の process の起動・agent の BlueZ への登録 (D-Bus と GLib の main loop) は、テストを通らず、deploy の最後の確認で確かめます。MGMT の命令と event は、テストも deploy の確認も通らないので、実機で確かめます。nuxbt が依存する dbus-python と PyGObject は Linux でしか build できないので、手元の検査は dev の依存 (ruff) だけで行い、テストは `mise run check-runtime` (CI と同じく Debian 13 で root) で実行します。
 
 ### 依存の更新
 

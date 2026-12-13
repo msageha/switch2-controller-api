@@ -50,7 +50,6 @@ from nuxbt.agent import (
     BlueZAgent,
 )
 
-from switch2_controller_api.bluez import adapter_paths
 from switch2_controller_api.macro import release_macro
 
 logger = logging.getLogger(__name__)
@@ -144,22 +143,18 @@ class Nuxbt(nuxbt.nuxbt.Nuxbt):
         self,
         controller_type: nuxbt.nuxbt.ControllerTypes,
         *,
+        adapter_path: str,
         reconnect_address: str | None = None,
     ) -> int:
-        """controller を作り、作り始め (initializing) を抜けるのを待って index を返す。
+        """``adapter_path`` のアダプタで controller を作り、作り始め (initializing) を抜けるのを待って index を返す。
 
-        :raises ValueError: 使えるアダプタが無い
-        :raises dbus.exceptions.DBusException: bluetoothd に問い合わせられない
+        アダプタは呼び出し元が決める。nuxbt は D-Bus の既定の timeout (25 s) で待ってアダプタを探し、使っていないアダプタの
+        set の先頭を使うので、process ごとに選ぶアダプタが変わりうる。
+
         :raises RuntimeError: controller が initializing を抜ける前に command manager が終わった
         :raises OSError | EOFError: controller の state を共有する Manager が終わった (command manager が終わると、
             controller の state を持つ Manager も終わる)
         """
-        # nuxbt はアダプタを D-Bus の既定の timeout (25 s) で探し、使っていないアダプタの set の先頭を使う。str の set の順は
-        # process ごとに変わるので、ほかの問い合わせと同じく 2 s で打ち切る adapter_paths で探し、path の順の先頭を使う
-        usable_adapters = sorted(set(adapter_paths()) - set(self._adapters_in_use))
-        if not usable_adapters:
-            raise ValueError("No adapters available")
-        adapter_path = usable_adapters[0]
         with self._controller_lock:
             index = self._controller_counter
             self._controller_counter += 1
@@ -198,6 +193,19 @@ class Nuxbt(nuxbt.nuxbt.Nuxbt):
                     ):
                         return index
                 time.sleep(1 / 30)
+
+    def remove_controller(self, controller_index: int) -> None:
+        """controller を外し、その process が終わるまで待つ。
+
+        command manager は controller の process を終わらせてから (終わらなければ SIGKILL してから) 共有の state から外すので、
+        外れるまで待つ。command manager が終わったら待たない。
+
+        :raises ValueError: ``controller_index`` の controller が無い
+        :raises OSError | EOFError: controller の state を共有する Manager が終わった
+        """
+        super().remove_controller(controller_index)
+        while controller_index in self.manager_state and self.controllers.is_alive():
+            time.sleep(1 / 30)
 
     def wait_for_agent(self) -> None:
         """ペアリングを承認する agent が BlueZ への登録を終えるまで待つ。
