@@ -139,7 +139,7 @@ macro は 65,536 文字までです。合わない macro には、ほかの検�
 
 ## 開発
 
-[mise](https://mise.jdx.dev/) を使います。API サーバーの Python のプロジェクト (`pyproject.toml`・`uv.lock`・`.python-version`・`src/`・`tests/`) は `api/` の下にあります。Python を扱う `mise run` のタスクは `api/` で実行され、コマンドはリポジトリのルートから実行します。
+[mise](https://mise.jdx.dev/) を使います。API サーバーの Python のプロジェクト (`pyproject.toml`・`uv.lock`・`.python-version`・`src/`・`tests/`) は `api/` の下にあり、Python を扱う `mise run` のタスクは、どこから実行しても `api/` で動きます。
 
 ```bash
 mise trust    # このディレクトリの mise.toml を信頼する (初回のみ)
