@@ -50,13 +50,6 @@ test = [
 requires = ["uv_build>=0.13.0,<0.14.0"]
 build-backend = "uv_build"
 
-[tool.ruff]
-line-length = 88
-src = ["src", "tests"]
-
-[tool.ruff.format]
-line-ending = "lf"
-
 [tool.ruff.lint]
 # 例外メッセージは raise する箇所で値を埋め込んで組み立て、HTTP の detail やログにそのまま出す。
 # そのため、メッセージを例外クラスへ移させる TRY003 と、raise の前に中間変数を挟ませる EM は採らない。
@@ -166,7 +159,7 @@ protected_modules = ["fastapi"]
 allowed_importers = ["switch2_controller_api.main", "switch2_controller_api.api"]
 
 [[tool.importlinter.contracts]]
-name = "環境変数の読み込みは settings だけ"
+name = "環境変数から設定を読む pydantic_settings を直接 import するのは settings だけ"
 type = "protected"
 protected_modules = ["pydantic_settings"]
 allowed_importers = ["switch2_controller_api.settings"]
@@ -220,7 +213,6 @@ default = true
 # ini_options ではなく [tool.pytest] に書くと、設定値を TOML の型で検証する。
 [tool.pytest]
 testpaths = ["tests"]
-python_functions = ["test_*"]
 strict = true
 # テストモジュールが import した test_* を、そのモジュールのテストとして重ねて収集しない。
 collect_imported_tests = false

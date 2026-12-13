@@ -155,7 +155,7 @@ exit "${failed}"
 
 [hooks]
 # api/.venv はここでは作らない: uv sync が古い api/uv.lock を書き換えると CI の `uv run --locked` が不整合を検出できなくなる。
-# api/.venv は最初の `uv run --locked` (mise run lint / prek の hook) が api/uv.lock どおりに作る
+# api/.venv は、最初に --locked で uv を動かす mise run lint か prek の hook が api/uv.lock どおりに作る
 postinstall = "prek install"
 
 [settings]

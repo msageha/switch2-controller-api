@@ -19,7 +19,7 @@ controller の process は、nuxbt の controller の state に次の key を足
 
 また、nuxbt が最初の接続でしか書かない ``last_connection`` (接続した Switch の address) を、待ち受けに戻った後の接続でも書く。
 
-差し替えは nuxbt の属性の型と合わないので、代入ごとに ty の ``invalid-assignment`` を抑制する。
+ty は module の関数と class を別の値で置き換える代入を型の不一致とするので、その代入では ty の ``invalid-assignment`` を抑制する。
 """
 
 import atexit
