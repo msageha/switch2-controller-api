@@ -28,6 +28,7 @@ from support import (
 )
 
 import switch2_controller_api.controller
+import switch2_controller_api.mgmt
 from switch2_controller_api.main import app
 from switch2_controller_api.settings import Settings, settings
 
@@ -69,15 +70,13 @@ def switches(monkeypatch: pytest.MonkeyPatch) -> Switches:
         return world.nuxbt
 
     monkeypatch.setattr(switch2_controller_api.controller, "Nuxbt", create_nuxbt)
-    monkeypatch.setattr(
-        switch2_controller_api.controller, "LinkKeyEvents", FakeLinkKeyEvents
-    )
+    monkeypatch.setattr(switch2_controller_api.mgmt, "LinkKeyEvents", FakeLinkKeyEvents)
     management = FakeManagement(world)
     monkeypatch.setattr(
-        switch2_controller_api.controller, "disconnect", management.disconnect
+        switch2_controller_api.mgmt, "disconnect", management.disconnect
     )
     monkeypatch.setattr(
-        switch2_controller_api.controller, "load_link_key", management.load_link_key
+        switch2_controller_api.mgmt, "load_link_key", management.load_link_key
     )
     monkeypatch.setattr(switch2_controller_api.controller, "time", world.clock)
     monkeypatch.setattr(dbus, "SystemBus", lambda **_: FakeBus(world))

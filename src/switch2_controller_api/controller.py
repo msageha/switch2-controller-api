@@ -19,7 +19,7 @@ from typing import Any, Literal, NamedTuple
 from nuxbt import PRO_CONTROLLER
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from switch2_controller_api import systemd
+from switch2_controller_api import mgmt, systemd
 from switch2_controller_api.bluez import (
     Adapter,
     BluetoothStatus,
@@ -34,13 +34,6 @@ from switch2_controller_api.errors import (
     NotConnectedError,
 )
 from switch2_controller_api.macro import CYCLES_PER_SECOND, Macro, release_macro
-from switch2_controller_api.mgmt import (
-    LinkKey,
-    LinkKeyEvent,
-    LinkKeyEvents,
-    disconnect,
-    load_link_key,
-)
 from switch2_controller_api.nuxbt_patches import (
     CLEAR_INPUT,
     Nuxbt,
@@ -132,7 +125,7 @@ class _PairedKey(BaseModel):
         pattern=BLUETOOTH_ADDRESS_PATTERN,
         description="ペアリングしたこちらのアダプタの address (英字は大文字)",
     )
-    key: LinkKey = Field(description="link key")
+    key: mgmt.LinkKey = Field(description="link key")
 
 
 class _SavedTarget(BaseModel):
@@ -299,7 +292,7 @@ class Controller:
         # ペアリングを承認できるようになってから、起動を終えたことにする (lifespan はこの後に systemd へ READY=1 を送る)
         self._nx.wait_for_agent()
         # nuxbt が process を fork した後に開き、socket を子の process に引き継がせない
-        self._link_key_events = LinkKeyEvents()
+        self._link_key_events = mgmt.LinkKeyEvents()
         self._lock = threading.Lock()
         self._index: int | None = None
         # 最後に controller を作ったアダプタ。link key はこのアダプタのものだけを受け取る
@@ -553,10 +546,18 @@ class Controller:
 
         :raises AdapterUnavailableError: bluetoothd に問い合わせられないか、アダプタが無い
         """
+        # アダプタを問い合わせるのは、この API が key を持つときだけ。持たない Switch では、アダプタが無くても判断できる
         paired = self._link_keys.get(address)
         if paired is not None and paired.adapter_address == find_adapter().address:
             return True
         return is_bonded(address)
+
+    def _link_key_for(self, address: str, adapter_address: str) -> mgmt.LinkKey | None:
+        """``address`` の Switch との、``adapter_address`` のアダプタでのペアリングで残した link key。"""
+        paired = self._link_keys.get(address)
+        if paired is None or paired.adapter_address != adapter_address:
+            return None
+        return paired.key
 
     def _attach(self, *, reconnect_address: str | None) -> None:
         self._detach()
@@ -564,15 +565,14 @@ class Controller:
             adapter = self._adapter = find_adapter()
             if (target := self._switch_address) is not None:
                 # 前の接続 (ACL) が残っていると、Switch は張り直した HID の接続で handshake をせず、入力を受け付けない
-                disconnect(adapter.index, target)
+                mgmt.disconnect(adapter.index, target)
                 if reconnect_address is not None:
                     time.sleep(_DELAY_AFTER_DISCONNECT)
                 # Switch は、こちらからの接続にも待ち受けへの接続にも、覚えている key で認証を求める。kernel はペアリングした
                 # 接続が切れると key を消し、bluetoothd は起動すると kernel の key の一覧を置き換えるので、残した key を戻す。
                 # 前の接続を切る前に戻すと、その接続の後始末で kernel が消す
-                paired = self._link_keys.get(target)
-                if paired is not None and paired.adapter_address == adapter.address:
-                    load_link_key(adapter.index, target, paired.key)
+                if (key := self._link_key_for(target, adapter.address)) is not None:
+                    mgmt.load_link_key(adapter.index, target, key)
             self._index = self._nx.create_controller(
                 PRO_CONTROLLER,
                 adapter_path=adapter.path,
@@ -625,7 +625,7 @@ class Controller:
             )
             os._exit(1)
 
-    def _apply_link_key_event(self, event: LinkKeyEvent) -> None:
+    def _apply_link_key_event(self, event: mgmt.LinkKeyEvent) -> None:
         # ほかのアダプタの key は、そのアダプタでしか使えない
         adapter = self._adapter
         if adapter is None or event.adapter_index != adapter.index:
@@ -639,15 +639,11 @@ class Controller:
             return
         # bluetoothd は一時のペアリングの接続が切れると、kernel の key を消す (Unpair Device)。その前に API が key を戻して
         # いたら消されるので、戻し直す。kernel は key を持っていたときだけ知らせる
-        paired = self._link_keys.get(event.address)
-        if (
-            event.address != self._switch_address
-            or paired is None
-            or paired.adapter_address != adapter.address
-        ):
+        key = self._link_key_for(event.address, adapter.address)
+        if event.address != self._switch_address or key is None:
             return
         try:
-            load_link_key(adapter.index, event.address, paired.key)
+            mgmt.load_link_key(adapter.index, event.address, key)
         except AdapterUnavailableError as e:
             logger.warning(
                 "cannot restore the link key for %s again: %s", event.address, e

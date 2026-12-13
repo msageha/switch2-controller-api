@@ -16,7 +16,7 @@ flowchart LR
 ## 動かす環境
 
 - x86_64 か arm64 (64-bit) の Debian 13 と、Bluetooth Classic (BR/EDR) に対応したアダプタ 1 つ。32-bit の ARM では、nuxbt の依存 (PyQt6) に入れられる wheel が無いので動きません。BLE は使いません。アダプタが複数あると、API は BlueZ の path の順で最初のアダプタ (通常は `hci0`) を使います。ホストの起動や抜き差しで `hci` の番号が入れ替わると、ペアリングしたアダプタと食い違います。
-- input plugin が HID の L2CAP の PSM を先に取らないよう、BlueZ の plugin をすべて外して bluetoothd を動かすので、ほかの Bluetooth 機器 (キーボード等) と同じホストでは使えません。専用の VM などで動かします。API は controller を作るたびに、kernel が持つアダプタの link key を再接続の対象の Switch のものだけに置き換えるので、BlueZ が key を保存したほかの機器は、bluetoothd が起動し直すまで認証できません (「接続」)。
+- input plugin が HID の L2CAP の PSM を先に取らないよう、BlueZ の plugin をすべて外して bluetoothd を動かすので、ほかの Bluetooth 機器 (キーボード等) と同じホストでは使えません。専用の VM などで動かします。API は再接続の対象の link key を持っていれば、controller を作るたびに、kernel が持つアダプタの link key をその key だけに置き換えるので、BlueZ が key を保存したほかの機器は、bluetoothd が起動し直すまで認証できません (「接続」)。
 - アダプタの firmware はホストに入れておきます。deploy は入れません。たとえば Realtek のアダプタは、Debian の `firmware-realtek` (apt の `non-free-firmware`) が要ります。
 - LXC などネットワーク名前空間を分けたコンテナでは動きません。カーネルは Bluetooth のソケットをホストのネットワーク名前空間でしか作らせないためです。
 
@@ -86,7 +86,7 @@ API は bluetoothd の起動 (bluez の更新による起動し直しを含む) 
 
 再接続の対象が替わるのは、ペアリングの待ち受けに最初に接続したときと、`/api/reconnect` で address を渡したときだけです。`mode` が `reconnect` の待ち受けに対象と別の Switch が接続すると、入力を受け付けずに (`state` は `connecting` のまま) その Switch を切り、対象を待ち続けます。別の本体へ切り替えるときは `/api/pair` を使います。`/api/reconnect` で address を渡して、BlueZ が key を保存した本体 (Switch 1 等) へ切り替えると、API がほかの本体の key を kernel に戻した後は、bluetoothd が起動し直すまで認証できません。
 
-Switch 2 はペアリングで No Bonding を指定するので、kernel はペアリングで決まった link key を接続が切れると消し、BlueZ も保存しません。Switch 2 は key を覚えていて、こちらからの接続にも待ち受けへの接続にもその key で認証を求めるので、API はペアリングで決まった key を kernel から受け取って残し、controller を作るたびに kernel に戻します。前の接続が残っていれば、先に切ります (残ったまま接続し直すと、Switch は入力を受け付けません)。こちらから接続するときは、接続が無いことを確かめてから 2 秒待ちます (こちらが接続を切った直後に接続すると、Switch は接続を切ります)。こちらから接続したときは、Switch が player 番号を決めるまで `state` は `reconnecting` で、入力は `409` で断ります。
+Switch 2 はペアリングで No Bonding を指定するので、kernel はペアリングで決まった link key を接続が切れると消し、BlueZ も保存しません。Switch 2 は key を覚えていて、こちらからの接続にも待ち受けへの接続にもその key で認証を求めるので、API はペアリングで決まった key を kernel から受け取って残し、controller を作るたびに kernel に戻します。前の接続が残っていれば、先に切ります (残ったまま接続し直すと、Switch は入力を受け付けません)。作った controller がこちらから接続するときは、接続が無いことを確かめてから 2 秒待ちます (こちらが接続を切った直後に接続すると、Switch は接続を切ります)。こちらから接続したときは、Switch が player 番号を決めるまで `state` は `reconnecting` で、入力は `409` で断ります。
 
 対象と `mode` と、対象の link key は `/var/lib/switch2-controller-api/reconnect-target.json` に残し、API が起動し直しても (watchdog などによる自動の起動し直しを含む) 使います。link key があればその Switch を操作できるので、この file と directory は service の user だけが読めます。`/api/disconnect` で止めたこと (`stopped`) も続きます。対象を残していないとき (最初の起動等) は、`SWITCH_ADDRESS` の Switch を対象にします。この file を読めないと API は起動せず、journal にその path を出します。file を消すと、対象と `mode` と link key を忘れて起動します (`mode` は `reconnect`)。書き込めないとき (disk の不具合等) は journal に理由を出し、書けるまで書き直します。対象を替えると、前の対象の link key は file から消えます。アダプタを替えたときは、Switch が新しいアダプタを知らないので `/api/pair` で再ペアリングします。
 

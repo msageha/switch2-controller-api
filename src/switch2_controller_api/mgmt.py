@@ -36,6 +36,7 @@ _OP_LOAD_LINK_KEYS = 0x0012
 _OP_DISCONNECT = 0x0014
 # MGMT の命令の status
 _STATUS_SUCCESS = 0x00
+_STATUS_NOT_CONNECTED = 0x02
 _STATUS_DISCONNECTED = 0x0E
 _STATUS_NOT_POWERED = 0x0F
 # Command Complete・Command Status の parameter の先頭: 応答した命令の code と status
@@ -186,8 +187,14 @@ def disconnect(adapter_index: int, address: str) -> None:
         _ADDRESS_INFO.pack(_address_octets(address), _ADDRESS_TYPE_BR_EDR),
         f"disconnect {address}",
     )
-    # 接続が無いとき (kernel は Disconnected を返す) と、電源の入っていないアダプタ (接続が無い) は、切るものが無い
-    if status not in {_STATUS_SUCCESS, _STATUS_DISCONNECTED, _STATUS_NOT_POWERED}:
+    # 接続が無いとき (MGMT の仕様は Not Connected、kernel 6.12 は Disconnected を返す) と、電源の入っていないアダプタ
+    # (接続が無い) は、切るものが無い
+    if status not in {
+        _STATUS_SUCCESS,
+        _STATUS_NOT_CONNECTED,
+        _STATUS_DISCONNECTED,
+        _STATUS_NOT_POWERED,
+    }:
         raise AdapterUnavailableError(
             f"cannot disconnect {address}: the kernel answered MGMT status 0x{status:02x}"
         )
