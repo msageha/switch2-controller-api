@@ -12,6 +12,7 @@ import httpx
 import pytest
 import uvicorn
 
+from switch2_controller_api import controller
 from switch2_controller_api.main import app
 from tests.support import (
     NOTIFY_SOCKET_NAME,
@@ -22,7 +23,6 @@ from tests.support import (
     FakeSharedState,
     StartApi,
     Switches,
-    pass_one_check,
     received_notifications,
     wait_until,
 )
@@ -102,14 +102,28 @@ def test_api_exits_with_an_error_when_a_nuxbt_process_exits(
 
 
 def test_reconnecting_continues_while_systemd_does_not_take_notifications(
-    *, api: StartApi, switches: Switches, notify_socket: socket.socket, tmp_path: Path
+    *,
+    api: StartApi,
+    switches: Switches,
+    notify_socket: socket.socket,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
+    def notification_failed() -> bool:
+        for record in caplog.records:
+            match record.exc_info:
+                case (_, OSError(), _) if record.name == controller.__name__:
+                    return True
+        return False
+
     with api(switch_address=PAIRED_SWITCH):
         wait_until(lambda: switches.created == [None])
-        # 通知の socket が無くなり、Controller は次の周期に watchdog への通知を送れない
+        # 通知の socket が無くなり、Controller は次の周期に watchdog への通知を送れない。送れなかったことは、例外とともに
+        # journal に残る。socket を消した後の記録だけを見る
+        caplog.clear()
         notify_socket.close()
         (tmp_path / NOTIFY_SOCKET_NAME).unlink()
-        pass_one_check()
+        wait_until(notification_failed)
         switches.crash("RuntimeError: cannot create a Bluetooth socket")
         switches.clock.advance(RETRY_INTERVAL)
         wait_until(lambda: switches.created == [None, None])

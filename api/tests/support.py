@@ -477,11 +477,6 @@ def wait_until(condition: Callable[[], bool], *, timeout: float = 10.0) -> None:
         time.sleep(0.05)
 
 
-def pass_one_check() -> None:
-    """Controller が Switch の状態を見る周期 (1 秒) を 1 回分待つ。"""
-    time.sleep(1.5)
-
-
 def received_notifications(notify_socket: socket.socket) -> list[bytes]:
     """API が systemd へ送り、まだ読んでいない通知。待たずに返す。"""
     notifications = []

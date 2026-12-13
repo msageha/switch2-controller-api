@@ -16,7 +16,6 @@ from tests.support import (
     ApiClient,
     StartApi,
     Switches,
-    pass_one_check,
     status,
     wait_for_one_check,
     wait_until,
@@ -30,10 +29,10 @@ HANDSHAKE_TIMED_OUT = (
 
 
 def test_api_without_a_target_does_not_connect_until_paired(
-    *, api: StartApi, switches: Switches
+    *, api: StartApi, switches: Switches, notify_socket: socket.socket
 ) -> None:
     with api() as client:
-        pass_one_check()
+        wait_for_one_check(notify_socket)
         body = status(client)
     assert body["state"] == "disconnected"
     assert body["mode"] == "reconnect"
@@ -150,12 +149,12 @@ def test_pairing_listener_that_stops_is_created_again(
 
 
 def test_pairing_listener_is_kept_while_waiting(
-    *, api: StartApi, switches: Switches
+    *, api: StartApi, switches: Switches, notify_socket: socket.socket
 ) -> None:
     with api() as client:
         client.post("/api/pair")
         switches.clock.advance(RETRY_INTERVAL)
-        pass_one_check()
+        wait_for_one_check(notify_socket)
     assert switches.created == [None]
 
 
@@ -274,12 +273,12 @@ def test_reconnect_that_cannot_create_the_controller_returns_503_and_keeps_tryin
 
 
 def test_listener_for_a_switch_without_link_key_is_kept_while_waiting(
-    *, api: StartApi, switches: Switches
+    *, api: StartApi, switches: Switches, notify_socket: socket.socket
 ) -> None:
     with api(switch_address=PAIRED_SWITCH):
         wait_until(lambda: switches.created == [None])
         switches.clock.advance(RETRY_INTERVAL)
-        pass_one_check()
+        wait_for_one_check(notify_socket)
     assert switches.created == [None]
 
 
@@ -418,7 +417,7 @@ def test_reconnecting_to_a_bonded_switch_that_does_not_finish_is_started_again(
 
 
 def test_disconnect_stops_connecting_but_keeps_the_target(
-    *, connected: ApiClient, switches: Switches
+    *, connected: ApiClient, switches: Switches, notify_socket: socket.socket
 ) -> None:
     response = connected.post("/api/disconnect")
     assert response.status_code == 200
@@ -426,7 +425,7 @@ def test_disconnect_stops_connecting_but_keeps_the_target(
     assert response.json()["mode"] == "stopped"
     assert response.json()["switch_address"] == PAIRED_SWITCH
     switches.clock.advance(RETRY_INTERVAL)
-    pass_one_check()
+    wait_for_one_check(notify_socket)
     assert status(connected)["state"] == "disconnected"
     assert switches.created == [None]
 
@@ -473,7 +472,7 @@ def test_target_is_remembered_after_the_api_restarts(
 
 
 def test_pairing_stops_with_the_previous_target_when_the_api_restarts(
-    *, api: StartApi, switches: Switches
+    *, api: StartApi, switches: Switches, notify_socket: socket.socket
 ) -> None:
     with api(switch_address=PAIRED_SWITCH) as client:
         wait_until(lambda: switches.created == [None])
@@ -481,7 +480,7 @@ def test_pairing_stops_with_the_previous_target_when_the_api_restarts(
     # 前の対象は SWITCH_ADDRESS ではなく、残した file から読む
     with api(switch_address=None) as client:
         switches.clock.advance(RETRY_INTERVAL)
-        pass_one_check()
+        wait_for_one_check(notify_socket)
         body = status(client)
     assert body["mode"] == "stopped"
     assert body["switch_address"] == PAIRED_SWITCH
@@ -516,7 +515,7 @@ def test_switch_that_connects_right_before_the_api_stops_is_remembered(
 
 
 def test_disconnect_is_remembered_after_the_api_restarts(
-    *, api: StartApi, switches: Switches
+    *, api: StartApi, switches: Switches, notify_socket: socket.socket
 ) -> None:
     with api() as client:
         client.post("/api/pair")
@@ -525,7 +524,7 @@ def test_disconnect_is_remembered_after_the_api_restarts(
         client.post("/api/disconnect")
     with api() as client:
         switches.clock.advance(RETRY_INTERVAL)
-        pass_one_check()
+        wait_for_one_check(notify_socket)
         body = status(client)
     assert body["mode"] == "stopped"
     assert body["switch_address"] == OTHER_SWITCH
