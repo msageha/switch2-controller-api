@@ -12,6 +12,7 @@ import threading
 from collections.abc import Generator
 from contextlib import contextmanager
 from pathlib import Path
+from typing import NoReturn
 
 import dbus
 import pytest
@@ -36,24 +37,35 @@ from tests.support import (
 )
 
 
+class _ApiExited(BaseException):
+    """API の process の終了を試みた thread を終える。API のコードの except Exception に捕まらないよう BaseException にする。"""
+
+
 @pytest.fixture(autouse=True)
 def exits(monkeypatch: pytest.MonkeyPatch) -> Generator[list[int]]:
     """
     API の process の終了 (``os._exit``) の終了コード。
 
-    API はテストと同じ process で動くので、終了する代わりに終了コードを記録し、終了しようとした thread をテストの終わりまで
-    止めておく。終了コードが残ったテストは失敗にする (終了を確かめるテストは、確かめた後に消す)。
+    API はテストと同じ process で動くので、終了する代わりに終了コードを記録し、本物の終了と同じく、終了しようとした thread
+    に続きを実行させない (``_ApiExited`` で thread を終える)。終了コードが残ったテストは失敗にする (終了を確かめるテストは、
+    確かめた後に消す)。
     """
     codes: list[int] = []
-    test_finished = threading.Event()
 
-    def record_exit(code: int) -> None:
+    def record_exit(code: int) -> NoReturn:
         codes.append(code)
-        test_finished.wait()
+        raise _ApiExited(code)
+
+    handle_thread_exception = threading.excepthook
+
+    def ignore_api_exit(args: threading.ExceptHookArgs) -> None:
+        # 終了で thread が終わったことは、処理されなかった例外として報告しない
+        if not isinstance(args.exc_value, _ApiExited):
+            handle_thread_exception(args)
 
     monkeypatch.setattr(os, "_exit", record_exit)
+    monkeypatch.setattr(threading, "excepthook", ignore_api_exit)
     yield codes
-    test_finished.set()
     assert codes == [], "the API exited; see the captured log for the reason"
 
 
