@@ -373,7 +373,7 @@ class Controller:
 
     def close(self) -> None:
         self._stopped.set()
-        # 周期の途中の watcher が、close の後に systemd へ通知したり controller を操作したりしないよう、終わるのを待つ
+        # close() から戻った後に watcher が systemd へ通知しないよう、周期の途中なら終えるまで待つ
         self._watcher.join()
         # 受け取りの途中だった key も file に残すよう、受け取りを終えてから最後に保存する
         self._link_key_events.close()

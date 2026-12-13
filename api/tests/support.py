@@ -12,11 +12,13 @@ Bluetooth の向こう側は、テストから制御できないので境界で�
   の key も受け取らない)。``FakeManagement`` は Switch との接続を切ると、``Switches`` の BlueZ の状態でもその機器を切断した
   ことにする
 - API の process の終了 (``os._exit``): conftest.py の ``exits`` fixture が記録する
+- API が通知を送る systemd: ``FakeSystemd`` が受け取る
 - Controller が経過を測る時計: ``Clock``。テストが進めたときだけ進む
 """
 
 import asyncio
 import errno
+import select
 import socket
 import threading
 import time
@@ -47,8 +49,6 @@ OTHER_SWITCH = "11:22:33:44:55:66"
 BONDED_SWITCH = "77:88:99:AA:BB:CC"
 # テストの API が使う RETRY_INTERVAL (設定の既定値)
 RETRY_INTERVAL = 60
-# systemd が通知を受け取る socket の、tmp_path の下の名前
-NOTIFY_SOCKET_NAME = "notify"
 # D-Bus の呼び出しの既定の timeout (dbus-python)
 _DBUS_DEFAULT_TIMEOUT = 25.0
 # API が controller を作り終えるのを待ち続ける退行でも、テストが止まらずに失敗するまでの秒数と、そのときに置く理由
@@ -477,28 +477,70 @@ def wait_until(condition: Callable[[], bool], *, timeout: float = 10.0) -> None:
         time.sleep(0.05)
 
 
-def received_notifications(notify_socket: socket.socket) -> list[bytes]:
-    """API が systemd へ送り、まだ読んでいない通知。待たずに返す。"""
-    notifications = []
-    while True:
-        try:
-            notifications.append(notify_socket.recv(4096))
-        except BlockingIOError:
-            return notifications
+class FakeSystemd:
+    """
+    systemd の、通知 (sd_notify) を受け取る側。``path`` で受け取り、``close`` まで受け取り続ける。
+
+    受け取られずに積まれた通知が上限 (Linux の net.unix.max_dgram_qlen) を超えると、API の送信は待たされる。本物の systemd
+    と同じく、テストが読むかによらず受け取り続け、API を止めない。
+    """
+
+    def __init__(self, path: Path) -> None:
+        self._path = path
+        self._socket = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+        self._socket.bind(str(path))
+        self._socket.settimeout(0)
+        self._lock = threading.Lock()
+        self._unread: list[bytes] = []
+        self._closed = threading.Event()
+        self._receiver = threading.Thread(
+            target=self._receive_continuously, daemon=True
+        )
+        self._receiver.start()
+
+    def take_notifications(self) -> list[bytes]:
+        """API が送り、まだ取り出していない通知を、送られた順に取り出す。呼ぶ前に送られた通知は全て含む。"""
+        with self._lock:
+            self._receive_queued()
+            notifications, self._unread = self._unread, []
+        return notifications
+
+    def close(self) -> None:
+        """受け取りをやめて socket を消す。この後、API の送信は失敗する。"""
+        self._closed.set()
+        self._receiver.join()
+        self._socket.close()
+        self._path.unlink(missing_ok=True)
+
+    def _receive_continuously(self) -> None:
+        arrivals = select.poll()
+        arrivals.register(self._socket, select.POLLIN)
+        while not self._closed.is_set():
+            # close を待つため、通知が無くても 100 ms ごとに戻る
+            if arrivals.poll(100):
+                with self._lock:
+                    self._receive_queued()
+
+    def _receive_queued(self) -> None:
+        while True:
+            try:
+                self._unread.append(self._socket.recv(4096))
+            except BlockingIOError:
+                return
 
 
-def wait_for_one_check(notify_socket: socket.socket) -> None:
+def wait_for_one_check(systemd: FakeSystemd) -> None:
     """
     呼んだ後に Controller が Switch の状態を見始め、見終えるまで待つ。
 
     Controller は状態を見るたびに systemd へ WATCHDOG=1 を送る。呼んだときに途中だった周期の通知を除くため、2 回目を待つ。
     """
-    received_notifications(notify_socket)
+    systemd.take_notifications()
     watchdogs = 0
 
     def received_second_watchdog() -> bool:
         nonlocal watchdogs
-        watchdogs += received_notifications(notify_socket).count(b"WATCHDOG=1")
+        watchdogs += systemd.take_notifications().count(b"WATCHDOG=1")
         return watchdogs >= 2
 
     wait_until(received_second_watchdog)
