@@ -625,8 +625,7 @@ impl Client {
     ) -> Result<Self, StartError> {
         let settings = Settings {
             switch_address: options.switch_address.map(address),
-            #[expect(clippy::cast_precision_loss, reason = "テストの間隔は数十秒")]
-            retry_interval: options.retry_interval as f64,
+            retry_interval: Duration::from_secs(options.retry_interval),
             state_directory: state_directory.map(Path::to_path_buf),
             allowed_hosts: options.allowed_hosts.into_iter().collect(),
             ..Settings::default()

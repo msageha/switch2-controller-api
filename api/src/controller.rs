@@ -28,14 +28,14 @@ use crate::systemd::Notifier;
 /// 接続した後に Switch が handshake をしないときの待ちには期限が無い。1 回分 (2 本分) より長く reconnecting が続いたら、
 /// 止まったものとして controller を作り直す。切断の後の session は再接続を最大 2 回試すので、2 回目の途中で作り直すことが
 /// あるが、作り直した controller が再接続か待ち受けを続ける
-const RECONNECTING_TIMEOUT: f64 = 90.0;
+const RECONNECTING_TIMEOUT: Duration = Duration::from_secs(90);
 /// こちらが接続を切った直後にこちらから接続すると、Switch は central になる role switch に失敗し、接続を切る。接続は API が
 /// 切るほか、kernel も session が終わった後に切る (起動し直す前の API の controller を含む) ので、切った時刻は分からない。
 /// こちらから接続するときは毎回、接続が無いことを確かめてからこの時間を待つ
 const DELAY_AFTER_DISCONNECT: Duration = Duration::from_secs(2);
-/// 実行を待つ入力がこの秒数分を超えている間は、新しい入力を受け付けない。実行より速く送り続けると、入力が遅れ続け、
-/// 溜まった入力の memory が増え続ける。1 つの入力はこの秒数より長くてよい
-pub const MAX_PENDING_INPUT_SECONDS: f64 = 60.0;
+/// 実行を待つ入力がこの周期の数 (60 秒分) を超えている間は、新しい入力を受け付けない。実行より速く送り続けると、入力が
+/// 遅れ続け、溜まった入力の memory が増え続ける。1 つの入力はこれより長くてよい
+const MAX_PENDING_INPUT_CYCLES: u64 = 60 * CYCLES_PER_SECOND as u64;
 /// session が作り始め (initializing) を抜けるのを見る間隔
 const SESSION_START_POLL: Duration = Duration::from_millis(33);
 
@@ -130,7 +130,7 @@ pub enum StartError {
 struct PendingInput {
     id: String,
     cycles: u64,
-    sent_at: f64,
+    sent_at: Duration,
 }
 
 /// 今の controller の番号と、1 回で読んだその session の状態。
@@ -169,12 +169,13 @@ struct State {
     /// Switch ごとの、ペアリングで決まった link key。file には再接続の対象の key だけを残す
     link_keys: HashMap<Address, PairedKey>,
     mode: ConnectionMode,
-    retry_interval: f64,
-    next_retry: f64,
+    retry_interval: Duration,
+    /// 次に作り直す時刻 ([`Clock::now`])
+    next_retry: Duration,
     /// こちらからの次の再接続の試行が失敗したときに、その次の試行までに待つ秒数。試行の成否は時間帯で大きく変わり、続けて
     /// 試すと通ることがあるので、失敗の直後は作り直す間隔の下限から試し直し、続けて失敗するたびに倍にして retry_interval まで
     /// 延ばす
-    reconnect_retry_interval: f64,
+    reconnect_retry_interval: Duration,
     error: Option<String>,
     /// 送った順の、完了を確かめていない入力と、それを送った接続 (controller の番号と接続の番号)。session は切断と作り直しで
     /// 積んだ入力を捨てる
@@ -186,13 +187,13 @@ struct State {
     input_clears: u64,
     /// watcher が最後に見た controller の番号と状態、その状態を見始めた時刻
     observed: (Option<u64>, ConnectionState),
-    observed_since: f64,
+    observed_since: Duration,
 }
 
 impl Controller {
     /// `state_directory` を渡すと、再接続の対象と mode と、対象の link key をそこに残し、次に作ったときに使う。
-    /// `switch_address` は、残した対象が無いとき (最初の起動等) の対象にする。`retry_interval` は controller を作り直す間隔の
-    /// 秒数 ([`crate::settings::Settings::retry_interval`])。見張りの周期ごとに `notifier` で systemd の
+    /// `switch_address` は、残した対象が無いとき (最初の起動等) の対象にする。`retry_interval` は controller を作り直す間隔
+    /// ([`crate::settings::Settings::retry_interval`])。見張りの周期ごとに `notifier` で systemd の
     /// watchdog に知らせる。
     ///
     /// # Errors
@@ -204,7 +205,7 @@ impl Controller {
         clock: Arc<dyn Clock>,
         notifier: Notifier,
         switch_address: Option<Address>,
-        retry_interval: f64,
+        retry_interval: Duration,
         state_directory: Option<&std::path::Path>,
     ) -> Result<Arc<Self>, StartError> {
         let mut target_file = state_directory.map(SavedTargetFile::new);
@@ -238,7 +239,7 @@ impl Controller {
             None | Some(SavedMode::Reconnect) => ConnectionMode::Reconnect,
             Some(SavedMode::Stopped) => ConnectionMode::Stopped,
         };
-        let now = clock.now().as_secs_f64();
+        let now = clock.now();
         let state = State {
             target_file,
             session: None,
@@ -250,7 +251,7 @@ impl Controller {
             link_keys,
             mode,
             retry_interval,
-            next_retry: 0.0,
+            next_retry: Duration::ZERO,
             reconnect_retry_interval: MIN_RETRY_INTERVAL,
             error: None,
             pending_inputs: VecDeque::new(),
@@ -425,9 +426,9 @@ impl Controller {
             // player 番号は接続している間にしか書かないので、切断の後も前の接続の番号が残る
             let player = connected.as_ref().and_then(|connected| connected.state.player);
             // 切断と controller の作り直しで、session は積んだ入力を捨てる
-            let pending_input_seconds = match &connected {
+            let pending_input_cycles = match &connected {
                 Some(connected) => state.settle_pending_inputs(connected, self.now()),
-                None => 0.0,
+                None => 0,
             };
             let input_epoch = connected.as_ref().map(|connected| state.input_epoch(connected));
             let paired = state
@@ -439,7 +440,8 @@ impl Controller {
                 switch_address: state.switch_address,
                 error: state.error.clone(),
                 player,
-                pending_input_seconds,
+                #[expect(clippy::cast_precision_loss, reason = "周期の数は f64 で正確に表せる範囲に収まる")]
+                pending_input_seconds: pending_input_cycles as f64 / f64::from(CYCLES_PER_SECOND),
                 input_epoch,
                 bluetooth: None,
             };
@@ -483,11 +485,14 @@ impl Controller {
             return Err(RequestError::StaleInputEpoch);
         }
         let now = self.now();
-        let pending_seconds = state.settle_pending_inputs(&snapshot, now);
-        if pending_seconds > MAX_PENDING_INPUT_SECONDS {
+        let pending_cycles = state.settle_pending_inputs(&snapshot, now);
+        if pending_cycles > MAX_PENDING_INPUT_CYCLES {
             return Err(RequestError::InputBacklog {
-                message: format!("{pending_seconds:.0}s of input is waiting; wait or send /api/clear"),
-                retry_after: pending_seconds - MAX_PENDING_INPUT_SECONDS,
+                message: format!(
+                    "{}s of input is waiting; wait or send /api/clear",
+                    pending_cycles / u64::from(CYCLES_PER_SECOND)
+                ),
+                retry_after: Duration::from_secs(pending_cycles - MAX_PENDING_INPUT_CYCLES) / CYCLES_PER_SECOND,
             });
         }
         let id = new_input_id();
@@ -505,8 +510,8 @@ impl Controller {
         Ok(id)
     }
 
-    fn now(&self) -> f64 {
-        self.clock.now().as_secs_f64()
+    fn now(&self) -> Duration {
+        self.clock.now()
     }
 
     /// こちらから `address` の Switch へ接続したときに認証できる link key があるか。API が使うアダプタでペアリングして
@@ -529,14 +534,14 @@ impl Controller {
         match &result {
             Ok(()) if reconnect_address.is_some() => {
                 retry_interval = state.reconnect_retry_interval;
-                state.reconnect_retry_interval = (retry_interval * 2.0).min(state.retry_interval);
+                state.reconnect_retry_interval = retry_interval.saturating_mul(2).min(state.retry_interval);
             }
             Ok(()) => {}
             Err(error) => state.error = Some(error.to_string()),
         }
         // 次に作り直すのは、作り終えてから retry_interval の後。作成に長くかかっても (bluetoothd が応答しない等)、作り直しの
         // 間に要求が lock を取れる時間を残す
-        state.next_retry = self.now() + retry_interval;
+        state.next_retry = self.now().saturating_add(retry_interval);
         result
     }
 
@@ -707,7 +712,7 @@ impl Controller {
         &self,
         state: &mut State,
         connection_state: ConnectionState,
-        now: f64,
+        now: Duration,
     ) -> Result<(), AdapterUnavailableError> {
         if state.mode == ConnectionMode::Stopped || now < state.next_retry {
             return Ok(());
@@ -721,10 +726,10 @@ impl Controller {
         }
         // 試行に失敗して待ち受けに移ったばかりなら、本体からの接続を受けられるよう、作り直す間隔の下限が過ぎるまで作り直さない。
         // 試行に時間がかかると、作ったときから数えた次の試行の時刻を、待ち受けに移る前に過ぎている
-        let just_started_listening =
-            connection_state == ConnectionState::Connecting && now - state.observed_since < MIN_RETRY_INTERVAL;
-        let still_reconnecting =
-            connection_state == ConnectionState::Reconnecting && now - state.observed_since < RECONNECTING_TIMEOUT;
+        let just_started_listening = connection_state == ConnectionState::Connecting
+            && now.saturating_sub(state.observed_since) < MIN_RETRY_INTERVAL;
+        let still_reconnecting = connection_state == ConnectionState::Reconnecting
+            && now.saturating_sub(state.observed_since) < RECONNECTING_TIMEOUT;
         let Some(target) = state.switch_address else {
             return Ok(());
         };
@@ -732,7 +737,7 @@ impl Controller {
             return Ok(());
         }
         // bluetoothd に問い合わせられないときも、次に試すのは retry_interval の後にする
-        state.next_retry = now + state.retry_interval;
+        state.next_retry = now.saturating_add(state.retry_interval);
         let bonded = self.has_link_key(state, target)?;
         // bluetoothd の応答を待つ間に session の状態が変わった (Switch が接続を終えた等) ときは、作り直さずに、次の周期で
         // 変わった後の状態から決め直す
@@ -798,35 +803,32 @@ impl State {
         )
     }
 
-    /// 完了した入力と前の接続に送った入力を外し、実行を待つ入力 (実行中の入力の残りを含む) の秒数の見込みを返す。
+    /// 完了した入力と前の接続に送った入力を外し、実行を待つ入力 (実行中の入力の残りを含む) の周期の数の見込みを返す。
     ///
     /// 見込みは、session が報告した完了で確かめる。経過した時間だけで減らすと、session が遅れた分 (CPU の不足、長い macro
     /// の展開) が見込みに入らず、実際に溜まる入力が上限を超えていく。
-    fn settle_pending_inputs(&mut self, snapshot: &Snapshot, now: f64) -> f64 {
+    fn settle_pending_inputs(&mut self, snapshot: &Snapshot, now: Duration) -> u64 {
         let connection = (snapshot.index, snapshot.state.connection);
         if self.pending_connection != Some(connection) {
             self.pending_inputs.clear();
             self.pending_connection = Some(connection);
         }
-        let mut finished_at = 0.0;
+        let mut finished_at = Duration::ZERO;
         if let Some((finished_id, at)) = &snapshot.state.finished_input {
-            finished_at = at.as_secs_f64();
+            finished_at = *at;
             if let Some(position) = self.pending_inputs.iter().position(|entry| entry.id == *finished_id) {
                 self.pending_inputs.drain(..=position);
             }
         }
         let Some(head) = self.pending_inputs.front() else {
-            return 0.0;
+            return 0;
         };
         // 先頭の入力は、送った時刻と、その前の入力が完了した時刻の遅い方に始まる。経過した分を見込みから引くが、完了の
         // 報告が無い間は、先頭の入力の見込みより多くは引かない
         let started_at = head.sent_at.max(finished_at);
-        #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let elapsed = (((now - started_at) * f64::from(CYCLES_PER_SECOND)).floor().max(0.0) as u64).min(head.cycles);
-        let pending_cycles = self.pending_inputs.iter().map(|entry| entry.cycles).sum::<u64>() - elapsed;
-        #[expect(clippy::cast_precision_loss)]
-        let seconds = pending_cycles as f64 / f64::from(CYCLES_PER_SECOND);
-        seconds
+        let elapsed_cycles = now.saturating_sub(started_at).as_nanos() * u128::from(CYCLES_PER_SECOND) / 1_000_000_000;
+        let elapsed = u64::try_from(elapsed_cycles).unwrap_or(u64::MAX).min(head.cycles);
+        self.pending_inputs.iter().map(|entry| entry.cycles).sum::<u64>() - elapsed
     }
 
     fn send(&self, command: SessionCommand) {
