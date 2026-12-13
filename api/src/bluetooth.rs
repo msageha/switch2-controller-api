@@ -227,8 +227,10 @@ pub struct LinkKeyEvent {
 pub enum SessionPhase {
     /// アダプタを設定している
     Initializing,
-    /// Switch からの接続を待ち受けている。接続してきた Switch との handshake の間を含む
+    /// Switch からの接続を待ち受けている
     Connecting,
+    /// 待ち受けに接続した Switch と handshake をしている。終えると connected、期限までに終えなければ crashed に移る
+    Handshaking,
     /// こちらから Switch へ接続している
     Reconnecting,
     /// Switch と接続している
@@ -238,7 +240,7 @@ pub enum SessionPhase {
 }
 
 /// controller の session の状態の写し。
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SessionState {
     pub phase: SessionPhase,
     /// 接続の番号。切断を検知するたびに 1 進む

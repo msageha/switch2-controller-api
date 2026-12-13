@@ -282,6 +282,7 @@ impl<'a> Server<'a> {
         let watching = WatchingDevices::start(self.adapter.clone());
         let (itr, peer) = interrupt.accept(self.stop(), || Ok::<(), Failure>(()))??;
         drop(watching);
+        self.shared.update(|state| state.phase = SessionPhase::Handshaking);
         let accepted_at = Instant::now();
         let expired = || {
             (accepted_at.elapsed() > HANDSHAKE_TIMEOUT).then(|| {

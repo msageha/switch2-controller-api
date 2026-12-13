@@ -134,6 +134,7 @@ struct PendingInput {
 }
 
 /// 今の controller の番号と、1 回で読んだその session の状態。
+#[derive(PartialEq, Eq)]
 struct Snapshot {
     index: u64,
     state: SessionState,
@@ -701,16 +702,21 @@ impl Controller {
             };
             return self.attach(state, session_target(state.switch_address, bonded));
         }
-        self.retry_connection(state, connection_state, now)
+        self.retry_connection(state, snapshot.as_ref(), connection_state, now)
     }
 
     fn retry_connection(
         &self,
         state: &mut State,
+        snapshot: Option<&Snapshot>,
         connection_state: ConnectionState,
         now: Duration,
     ) -> Result<(), AdapterUnavailableError> {
         if state.mode == ConnectionMode::Stopped || now < state.next_retry {
+            return Ok(());
+        }
+        // 待ち受けに接続した Switch と handshake をしている間は、作り直して切らない。終わらなければ session が期限で止まる
+        if snapshot.is_some_and(|snapshot| snapshot.state.phase == SessionPhase::Handshaking) {
             return Ok(());
         }
         if state.mode == ConnectionMode::Pairing {
@@ -735,9 +741,9 @@ impl Controller {
         // bluetoothd に問い合わせられないときも、次に試すのは retry_interval の後にする
         state.next_retry = now.saturating_add(state.retry_interval);
         let bonded = self.has_link_key(state, target)?;
-        // bluetoothd の応答を待つ間に session の状態が変わった (Switch が接続を終えた等) ときは、作り直さずに、次の周期で
+        // bluetoothd の応答を待つ間に session の状態が変わった (Switch が接続した等) ときは、作り直さずに、次の周期で
         // 変わった後の状態から決め直す
-        if state.refresh().1 != connection_state {
+        if state.refresh().0.as_ref() != snapshot {
             state.next_retry = now;
             return Ok(());
         }
@@ -883,7 +889,7 @@ fn connection_state(session: &SessionState, target: Option<Address>) -> Connecti
     }
     match session.phase {
         SessionPhase::Initializing => ConnectionState::Initializing,
-        SessionPhase::Connecting => ConnectionState::Connecting,
+        SessionPhase::Connecting | SessionPhase::Handshaking => ConnectionState::Connecting,
         SessionPhase::Reconnecting => ConnectionState::Reconnecting,
         // Switch は handshake で player 番号を決めるまで入力を受け付けないので、player 番号が無い間は再接続の途中とする。
         // こちらから再接続すると、session は決まるのを待たずに connected にする
