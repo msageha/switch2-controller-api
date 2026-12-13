@@ -40,7 +40,7 @@ jobs:
           # renovate: depName=jdx/mise
           version: 2026.12.2
 
-      # lint hook (mise run lint) は uv run --locked で動くので、uv.lock と pyproject.toml の不整合もここで失敗する
+      # lint hook (mise run lint) は uv run --locked で動くので、api/uv.lock と api/pyproject.toml の不整合もここで失敗する
       - name: Run prek
         run: mise run pre-commit
 

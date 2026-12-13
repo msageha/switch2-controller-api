@@ -1,5 +1,5 @@
 # exact version で pin し、latest にしない (Renovate が mise.lock と合わせて更新する)。
-# Python 本体は mise ではなく uv が .python-version に従って取得する。
+# Python 本体は mise ではなく uv が api/.python-version に従って取得する。
 [tools]
 uv = "0.13.10"
 prek = "0.5.12"
@@ -16,6 +16,7 @@ gh = "2.106.0"
 # nuxbt が依存する dbus-python と PyGObject は D-Bus 等の native library が無いと build できないので、
 # 手元 (macOS) でも動くよう、検査には dev の依存だけを入れる (--only-dev)。
 [tasks.lint]
+dir = "{{config_root}}/api"
 description = "Python のコードを、ファイルを書き換えずに検査する"
 run = [
   "uv run --locked --only-dev ruff check .",
@@ -23,6 +24,7 @@ run = [
 ]
 
 [tasks.format]
+dir = "{{config_root}}/api"
 description = "Python のコードの import を並べ替え、整形する (ファイルを書き換える)"
 # ruff format は import を並べ替えないので、import の並びの規則 (I) の修正を先に適用する。
 run = [
@@ -31,8 +33,9 @@ run = [
 ]
 
 [tasks.check-runtime]
+dir = "{{config_root}}/api"
 description = """
-本番と同じ手順 (deploy/stage.sh と deploy/build-venv.sh) で依存を入れ、API のモジュールを import し、テスト (tests/) を実行する (CI の verify job と同じ)。引数は pytest に渡す。
+本番と同じ手順 (deploy/stage.sh と deploy/build-venv.sh) で依存を入れ、API のモジュールを import し、テスト (api/tests/) を実行する (CI の verify job と同じ)。引数は pytest に渡す。pytest は api/ で動くので、引数のパスは api/ からの相対パスで書く (例: tests/test_settings.py)。
 
 Debian 13 で root として実行する (apt で build 用のパッケージを入れる)。
 """
@@ -41,7 +44,7 @@ run = '''
 set -euo pipefail
 work="$(mktemp -d)"
 trap 'rm -rf "${work}"' EXIT
-bash deploy/stage.sh "${work}/stage"
+bash ../deploy/stage.sh "${work}/stage"
 bash "${work}/stage/deploy/build-venv.sh" "${work}/stage" "${work}/.venv"
 "${work}/.venv/bin/python" -c 'import switch2_controller_api.main'
 # import しないモジュールの依存の欠けも、package の metadata から検出する
@@ -136,14 +139,14 @@ exit "${failed}"
 '''
 
 [hooks]
-# .venv はここでは作らない: uv sync が古い uv.lock を書き換えると CI の `uv run --locked` が不整合を検出できなくなる。
-# .venv は最初の `uv run --locked` (mise run lint / prek の hook) が uv.lock どおりに作る
+# api/.venv はここでは作らない: uv sync が古い api/uv.lock を書き換えると CI の `uv run --locked` が不整合を検出できなくなる。
+# api/.venv は最初の `uv run --locked` (mise run lint / prek の hook) が api/uv.lock どおりに作る
 postinstall = "prek install"
 
 [settings]
 lockfile = true
 # 手元の mise use / mise upgrade 等がリモートの候補から版を選ぶとき、公開日を取得できる版のうち公開から 7 日未満のものを選ばない。
-# Renovate の更新の猶予は .github/renovate.json が参照する preset の minimumReleaseAge が、uv の依存の猶予は pyproject.toml の exclude-newer が担う
+# Renovate の更新の猶予は .github/renovate.json が参照する preset の minimumReleaseAge が、uv の依存の猶予は api/pyproject.toml の exclude-newer が担う
 minimum_release_age = "7d"
 
 # 手元でも CI の --locked と同じく mise.lock に無い版を拒否する。[settings] の locked はユーザーのグローバルな
