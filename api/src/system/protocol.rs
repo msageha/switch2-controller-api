@@ -6,6 +6,8 @@ use std::time::Instant;
 
 use rand::seq::IndexedRandom;
 
+use crate::bluetooth::Address;
+
 /// report の長さ
 pub const REPORT_SIZE: usize = 50;
 
@@ -15,18 +17,23 @@ const VIBRATOR_BYTES: [u8; 4] = [0xA0, 0xB0, 0xC0, 0x90];
 const CONTROLLER_ID: u8 = 0x03;
 /// battery が満ちた状態 (上位 4 bit) と、Pro Controller の接続の情報 (下位 4 bit)
 const BATTERY_AND_CONNECTION: u8 = 0x90;
-/// スティックの中心。SPI の較正値の読み出しにも同じ値を返す
-const LEFT_STICK_CENTER: [u8; 3] = [0x6F, 0xC8, 0x77];
-const RIGHT_STICK_CENTER: [u8; 3] = [0x16, 0xD8, 0x7D];
 const BODY_COLOR: [u8; 3] = [0x82; 3];
 const BUTTONS_COLOR: [u8; 3] = [0x0F; 3];
 /// スティックの parameter (dead zone 等)。左右で同じ値を使う
 const STICK_PARAMETERS: [u8; 18] = [
     0x0F, 0x30, 0x61, 0x96, 0x30, 0xF3, 0xD4, 0x14, 0x54, 0x41, 0x15, 0x54, 0xC7, 0x79, 0x9C, 0x33, 0x36, 0x63,
 ];
-/// 工場の較正値 (SPI 0x603D)。中心から右・上への幅、中心、左・下への幅 (12 bit ずつ)
-const LEFT_STICK_CALIBRATION: [u8; 9] = [0xBA, 0xF5, 0x62, 0x6F, 0xC8, 0x77, 0xED, 0x95, 0x5B];
-const RIGHT_STICK_CALIBRATION: [u8; 9] = [0x16, 0xD8, 0x7D, 0xF2, 0xB5, 0x5F, 0x86, 0x65, 0x5E];
+/// スティックの工場の較正値 (SPI 0x603D で返す)。Switch はスティックの値をこれで正規化する
+pub const LEFT_STICK_CALIBRATION: StickCalibration = StickCalibration {
+    center: (2159, 1916),
+    below: (1517, 1465),
+    above: (1466, 1583),
+};
+pub const RIGHT_STICK_CALIBRATION: StickCalibration = StickCalibration {
+    center: (2070, 2013),
+    below: (1522, 1531),
+    above: (1414, 1510),
+};
 /// 6 軸センサーの工場の較正値 (SPI 0x6020)
 const SIX_AXIS_CALIBRATION: [u8; 24] = [
     0xD3, 0xFF, 0xD5, 0xFF, 0x55, 0x01, 0x00, 0x40, 0x00, 0x40, 0x00, 0x40, 0x19, 0x00, 0xDD, 0xFF, 0xDC, 0xFF, 0x3B,
@@ -38,17 +45,27 @@ const IMU_DATA: [u8; 36] = [
     0x00, 0xD5, 0xFF, 0xE0, 0xFF, 0x76, 0xFD, 0xFC, 0xFF, 0x09, 0x10, 0x23, 0x00, 0xD5, 0xFF, 0xE0, 0xFF,
 ];
 
+/// スティックの較正値。値は 12 bit の (x, y)
+pub struct StickCalibration {
+    pub center: (u16, u16),
+    /// 中心から左・下への幅
+    pub below: (u16, u16),
+    /// 中心から右・上への幅
+    pub above: (u16, u16),
+}
+
 /// 入力の report に入れるボタンとスティック (report の 4〜12 byte)。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ControllerInput {
     pub buttons: [u8; 3],
-    pub left_stick: Option<[u8; 3]>,
-    pub right_stick: Option<[u8; 3]>,
+    /// スティックの 12 bit の (x, y)。None なら report のスティックの値を変えない (device info を問い合わせられた後は中心)
+    pub left_stick: Option<(u16, u16)>,
+    pub right_stick: Option<(u16, u16)>,
 }
 
 /// Switch との 1 回の接続の、Pro Controller としての状態。
 pub struct Protocol {
-    adapter_address: [u8; 6],
+    adapter_address: Address,
     report: [u8; REPORT_SIZE],
     /// Switch が device info を問い合わせた。問い合わせるまでは、ボタンとスティックを report に入れない
     device_info_queried: bool,
@@ -62,8 +79,8 @@ pub struct Protocol {
 }
 
 impl Protocol {
-    /// `adapter_address` は、device info の応答に入れるこちらのアダプタの address (表記の順)。
-    pub fn new(adapter_address: [u8; 6]) -> Self {
+    /// `adapter_address` は、device info の応答に入れるこちらのアダプタの address。
+    pub fn new(adapter_address: Address) -> Self {
         let mut protocol = Self {
             adapter_address,
             report: [0; REPORT_SIZE],
@@ -156,10 +173,10 @@ impl Protocol {
     pub fn set_input(&mut self, input: &ControllerInput) {
         self.report[4..7].copy_from_slice(&input.buttons);
         if let Some(left) = input.left_stick {
-            self.report[7..10].copy_from_slice(&left);
+            self.report[7..10].copy_from_slice(&pack_stick(left));
         }
         if let Some(right) = input.right_stick {
-            self.report[10..13].copy_from_slice(&right);
+            self.report[10..13].copy_from_slice(&pack_stick(right));
         }
     }
 
@@ -187,8 +204,8 @@ impl Protocol {
         if self.device_info_queried {
             self.report[3] = BATTERY_AND_CONNECTION;
             self.report[4..7].fill(0);
-            self.report[7..10].copy_from_slice(&LEFT_STICK_CENTER);
-            self.report[10..13].copy_from_slice(&RIGHT_STICK_CENTER);
+            self.report[7..10].copy_from_slice(&pack_stick(LEFT_STICK_CALIBRATION.center));
+            self.report[10..13].copy_from_slice(&pack_stick(RIGHT_STICK_CALIBRATION.center));
             self.report[13] = self.vibrator_report;
         }
     }
@@ -219,7 +236,7 @@ impl Protocol {
         self.report[17] = 0x8B;
         self.report[18] = CONTROLLER_ID;
         self.report[19] = 0x02;
-        self.report[20..26].copy_from_slice(&self.adapter_address);
+        self.report[20..26].copy_from_slice(&self.adapter_address.octets());
         self.report[26] = 0x01;
         // 色を SPI から読ませる
         self.report[27] = 0x01;
@@ -252,8 +269,19 @@ impl Protocol {
             (0x80, 0x10) => self.report[21..45].fill(0xFF),
             // スティックの工場の較正値と色
             (0x60, 0x3D) => {
-                self.report[21..30].copy_from_slice(&LEFT_STICK_CALIBRATION);
-                self.report[30..39].copy_from_slice(&RIGHT_STICK_CALIBRATION);
+                // 左は右・上への幅・中心・左・下への幅、右は中心・左・下への幅・右・上への幅の順に並べる
+                let (left, right) = (&LEFT_STICK_CALIBRATION, &RIGHT_STICK_CALIBRATION);
+                let values = [
+                    left.above,
+                    left.center,
+                    left.below,
+                    right.center,
+                    right.below,
+                    right.above,
+                ];
+                for (bytes, value) in self.report[21..39].as_chunks_mut::<3>().0.iter_mut().zip(values) {
+                    bytes.copy_from_slice(&pack_stick(value));
+                }
                 self.report[39] = 0xFF;
                 self.report[40..43].copy_from_slice(&BODY_COLOR);
                 self.report[43..46].copy_from_slice(&BUTTONS_COLOR);
@@ -262,6 +290,13 @@ impl Protocol {
             _ => {}
         }
     }
+}
+
+/// 12 bit の (x, y) を、report と SPI の 3 byte (x と y を little endian で詰めたもの) にする。
+fn pack_stick((x, y): (u16, u16)) -> [u8; 3] {
+    let [x_low, x_high] = x.to_le_bytes();
+    let [y_low, y_high] = y.to_le_bytes();
+    [x_low, (y_low << 4) | (x_high & 0x0F), (y_high << 4) | (y_low >> 4)]
 }
 
 fn random_vibrator_byte() -> u8 {

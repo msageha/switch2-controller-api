@@ -91,15 +91,28 @@ pub enum ConnectionMode {
     Stopped,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, ToSchema)]
+#[schema(as = StatusResponse)]
 pub struct Status {
     pub state: ConnectionState,
     pub mode: ConnectionMode,
+    /// 再接続の対象の Switch (英字は大文字)。/api/pair の後に最初に接続した Switch か、/api/reconnect で渡した address に替わる
+    #[schema(value_type = Option<String>, required = true)]
     pub switch_address: Option<Address>,
+    /// 直近の接続の失敗の理由。Switch に接続すると null に戻る
+    #[schema(required = true)]
     pub error: Option<String>,
+    /// Switch が割り当てた player 番号 (1〜4)。接続していなければ null
+    #[schema(required = true)]
     pub player: Option<u8>,
+    /// 実行中と実行を待つ入力が終わるまでの見込みの秒数。接続していなければ 0。60 を超えている間、入力は 429 で断られる
     pub pending_input_seconds: f64,
+    /// 入力を送ってよい状態の識別子。接続が替わったとき (同じ Switch への再接続と API の起動し直しを含む) と、/api/clear で
+    /// 入力を止めたときに変わる。入力に付けて送ると、その後に変わっていれば送らずに 409 を返す。接続していなければ null
+    #[schema(required = true)]
     pub input_epoch: Option<String>,
+    /// BlueZ から読んだ状態 (switch_bonded は、この API が残した link key も含む)。bluetoothd に問い合わせられないときは null
+    #[schema(required = true)]
     pub bluetooth: Option<BluetoothStatus>,
 }
 
@@ -720,7 +733,14 @@ impl Controller {
         }
         // bluetoothd に問い合わせられないときも、次に試すのは retry_interval の後にする
         state.next_retry = now + state.retry_interval;
-        if self.has_link_key(state, target)? {
+        let bonded = self.has_link_key(state, target)?;
+        // bluetoothd の応答を待つ間に session の状態が変わった (Switch が接続を終えた等) ときは、作り直さずに、次の周期で
+        // 変わった後の状態から決め直す
+        if state.refresh().1 != connection_state {
+            state.next_retry = now;
+            return Ok(());
+        }
+        if bonded {
             info!("reconnecting to {target}");
             self.attach(state, Some(target))?;
         } else if connection_state != ConnectionState::Connecting {

@@ -4,35 +4,7 @@ use std::collections::VecDeque;
 use std::time::Instant;
 
 use crate::input_macro::{Button, Input, Inputs, Macro, Step, Stick};
-use crate::system::protocol::ControllerInput;
-
-/// スティックの較正値。Switch は SPI 0x603D で返す工場の較正値 (protocol) で正規化するので、それと合わせる
-struct Calibration {
-    center_x: f64,
-    center_y: f64,
-    /// 中心から左・右・下・上への幅
-    min_x: f64,
-    max_x: f64,
-    min_y: f64,
-    max_y: f64,
-}
-
-const LEFT_STICK_CALIBRATION: Calibration = Calibration {
-    center_x: 2159.0,
-    center_y: 1916.0,
-    min_x: -1517.0,
-    max_x: 1466.0,
-    min_y: -1465.0,
-    max_y: 1583.0,
-};
-const RIGHT_STICK_CALIBRATION: Calibration = Calibration {
-    center_x: 2070.0,
-    center_y: 2013.0,
-    min_x: -1522.0,
-    max_x: 1414.0,
-    min_y: -1531.0,
-    max_y: 1510.0,
-};
+use crate::system::protocol::{ControllerInput, LEFT_STICK_CALIBRATION, RIGHT_STICK_CALIBRATION, StickCalibration};
 
 /// 実行している行。
 struct RunningStep {
@@ -194,19 +166,19 @@ fn button_bit(button: Button) -> (usize, u8) {
     }
 }
 
-/// (x, y) (-100〜100、右・上が正) を、report のスティックの 3 byte (12 bit の x と y を little endian で詰めたもの) にする。
-fn stick_position(x: i8, y: i8, calibration: &Calibration) -> [u8; 3] {
-    let scale = |ratio: i8, center: f64, min: f64, max: f64| -> u16 {
+/// (x, y) (-100〜100、右・上が正) を、`calibration` で Switch が正規化したときに同じ割合になる 12 bit の値にする。
+fn stick_position(x: i8, y: i8, calibration: &StickCalibration) -> (u16, u16) {
+    let scale = |ratio: i8, center: u16, below: u16, above: u16| -> u16 {
         let ratio = f64::from(ratio) / 100.0;
-        let width = if ratio < 0.0 { min } else { max };
+        let width = if ratio < 0.0 { below } else { above };
         // 値は 0〜4095 に収まる
         #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let position = (ratio.abs() * width + center).round_ties_even() as u16;
+        let position = (f64::from(center) + ratio * f64::from(width)).round_ties_even() as u16;
         position
     };
-    let x = scale(x, calibration.center_x, calibration.min_x, calibration.max_x);
-    let y = scale(y, calibration.center_y, calibration.min_y, calibration.max_y);
-    #[expect(clippy::cast_possible_truncation)]
-    let bytes = [(x & 0xFF) as u8, (((y & 0xF) << 4) | (x >> 8)) as u8, (y >> 4) as u8];
-    bytes
+    let (center, below, above) = (calibration.center, calibration.below, calibration.above);
+    (
+        scale(x, center.0, below.0, above.0),
+        scale(y, center.1, below.1, above.1),
+    )
 }

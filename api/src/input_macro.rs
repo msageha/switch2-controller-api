@@ -274,8 +274,9 @@ impl Macro {
     /// 書式に合わない行がある、展開後の行数が 0、または離す行を足した後の行数が [`MAX_STEPS`] を超える。
     pub fn parse(source: &str) -> Result<Self, InvalidMacroError> {
         let lines = logical_lines(source)?;
-        let (mut nodes, _) = parse_block(&lines, 0, 0)?;
-        if count_steps(&nodes) == 0 {
+        let (nodes, _) = parse_block(&lines, 0, 0)?;
+        let mut nodes = prune(nodes);
+        if nodes.is_empty() {
             return Err(InvalidMacroError("macro expands to no steps".to_owned()));
         }
         if ends_with_input(&nodes) {
@@ -286,7 +287,7 @@ impl Macro {
                 "macro expands to more than {MAX_STEPS} steps"
             )));
         }
-        Ok(Self::from_nodes(prune(nodes)))
+        Ok(Self::from_nodes(nodes))
     }
 }
 
@@ -559,39 +560,33 @@ fn count_cycles(nodes: &[Node]) -> u64 {
         .iter()
         .map(|node| match node {
             Node::Step(step) => Step::cycles(step.seconds),
-            // 回数 0 の LOOP の本体は、行数の上限を超える大きさでありうるので数えない
-            Node::Loop { times: 0, .. } => 0,
             Node::Loop { times, body } => u64::from(*times) * count_cycles(body),
             Node::Hold { body, .. } => count_cycles(body) + 2 * Step::cycles(HOLD_EDGE_SECONDS),
         })
         .sum()
 }
 
-/// 展開した最後の行が入力を押しているか。
+/// 展開した最後の行が入力を押しているか。`nodes` は [`prune`] で、空に展開される LOOP を除いたもの。
 fn ends_with_input(nodes: &[Node]) -> bool {
-    for node in nodes.iter().rev() {
-        match node {
-            Node::Step(step) => return !step.inputs.is_empty(),
-            // 本体の後に、押さえた入力だけの行が入る
-            Node::Hold { .. } => return true,
-            Node::Loop { times, body } if *times > 0 && count_steps(body) > 0 => {
-                return ends_with_input(body);
-            }
-            Node::Loop { .. } => {}
-        }
+    match nodes.last() {
+        None => false,
+        Some(Node::Step(step)) => !step.inputs.is_empty(),
+        // 本体の後に、押さえた入力だけの行が入る
+        Some(Node::Hold { .. }) => true,
+        Some(Node::Loop { body, .. }) => ends_with_input(body),
     }
-    false
 }
 
 /// 展開しても行にならない LOOP (回数が 0 か、本体が空に展開される) を除く。そうした LOOP の本体は行数の上限を超える大きさ
-/// でありうる (行数の上限は展開した後の行に掛かる) ので、展開のたびに辿らないよう、受け付けるときに一度だけ除く。
+/// でありうる (行数の上限は展開した後の行に掛かる) ので、行数や周期を数える前と展開する前に除いておく。
 fn prune(nodes: Vec<Node>) -> Vec<Node> {
     nodes
         .into_iter()
         .filter_map(|node| match node {
+            Node::Loop { times: 0, .. } => None,
             Node::Loop { times, body } => {
                 let body = prune(body);
-                (times > 0 && !body.is_empty()).then_some(Node::Loop { times, body })
+                (!body.is_empty()).then_some(Node::Loop { times, body })
             }
             Node::Hold { inputs, body } => Some(Node::Hold {
                 inputs,

@@ -20,6 +20,11 @@ use crate::input_macro::Macro;
 pub struct Address([u8; 6]);
 
 impl Address {
+    /// 表記の順の 6 byte。
+    pub fn octets(self) -> [u8; 6] {
+        self.0
+    }
+
     /// MGMT と HCI の byte 順 (逆順) の address から作る。
     pub fn from_le_bytes(mut octets: [u8; 6]) -> Self {
         octets.reverse();

@@ -12,8 +12,7 @@ use serde_json::{Map, Value};
 use utoipa::{OpenApi, ToSchema};
 
 use crate::bluetooth::Address;
-use crate::bluez::BluetoothStatus;
-use crate::controller::{ConnectionMode, ConnectionState, Controller, Status};
+use crate::controller::{Controller, Status};
 use crate::errors::RequestError;
 use crate::input_macro::{Button, MAX_MACRO_LENGTH, MAX_STEP_SECONDS, Macro, Stick};
 
@@ -29,7 +28,7 @@ use crate::input_macro::{Button, MAX_MACRO_LENGTH, MAX_STEP_SECONDS, Macro, Stic
 )]
 pub(crate) struct ApiDoc;
 
-/// 状態を変えない要求の、Controller の呼び出しを待つ間に event loop を止めないよう、blocking の thread で呼ぶ。
+/// Controller は Bluetooth の呼び出しと lock の待ちで止まりうるので、event loop を止めないよう blocking の thread で呼ぶ。
 async fn blocking<T: Send + 'static>(
     controller: &Arc<Controller>,
     call: impl FnOnce(&Controller) -> T + Send + 'static,
@@ -51,79 +50,9 @@ pub(crate) async fn health() -> Json<HealthResponse> {
     Json(HealthResponse { status: "ok" })
 }
 
-#[derive(Serialize, ToSchema)]
-pub(crate) struct BluetoothStatusResponse {
-    /// 使っているアダプタの address。controller が無いとき (作る前と /api/disconnect の後) は null
-    #[schema(value_type = Option<String>, required = true)]
-    adapter_address: Option<Address>,
-    /// BlueZ が再接続の対象とペアリングしているか。対象が無いときは null
-    #[schema(required = true)]
-    switch_paired: Option<bool>,
-    /// 再接続の対象の link key を、この API か BlueZ が保存しているか。true なら、切断の後に同じ Switch への再接続 (最大 2 回) が
-    /// 失敗しても、こちらから再接続を試し続ける (失敗した直後は 10 秒の間隔から始め、続けて失敗するたびに倍にして
-    /// RETRY_INTERVAL まで延ばし、接続するか /api/reconnect を受けると 10 秒から数え直す)。false なら Switch からの接続を
-    /// 待ち受ける。Switch 2 はペアリングで No Bonding を指定するので BlueZ は link key を保存しないが、この API はペアリングで
-    /// 決まった key を保存する。対象が無いときは null
-    #[schema(required = true)]
-    switch_bonded: Option<bool>,
-    /// 再接続の対象と Bluetooth でつながっているか。対象が無いときは null
-    #[schema(required = true)]
-    switch_connected: Option<bool>,
-}
-
-impl From<BluetoothStatus> for BluetoothStatusResponse {
-    fn from(status: BluetoothStatus) -> Self {
-        Self {
-            adapter_address: status.adapter_address,
-            switch_paired: status.switch_paired,
-            switch_bonded: status.switch_bonded,
-            switch_connected: status.switch_connected,
-        }
-    }
-}
-
-#[derive(Serialize, ToSchema)]
-pub(crate) struct StatusResponse {
-    state: ConnectionState,
-    mode: ConnectionMode,
-    /// 再接続の対象の Switch (英字は大文字)。/api/pair の後に最初に接続した Switch か、/api/reconnect で渡した address に替わる
-    #[schema(value_type = Option<String>, required = true)]
-    switch_address: Option<Address>,
-    /// 直近の接続の失敗の理由。Switch に接続すると null に戻る
-    #[schema(required = true)]
-    error: Option<String>,
-    /// Switch が割り当てた player 番号 (1〜4)。接続していなければ null
-    #[schema(required = true)]
-    player: Option<u8>,
-    /// 実行中と実行を待つ入力が終わるまでの見込みの秒数。接続していなければ 0。60 を超えている間、入力は 429 で断られる
-    pending_input_seconds: f64,
-    /// 入力を送ってよい状態の識別子。接続が替わったとき (同じ Switch への再接続と API の起動し直しを含む) と、/api/clear で
-    /// 入力を止めたときに変わる。入力に付けて送ると、その後に変わっていれば送らずに 409 を返す。接続していなければ null
-    #[schema(required = true)]
-    input_epoch: Option<String>,
-    /// BlueZ から読んだ状態 (switch_bonded は、この API が残した link key も含む)。bluetoothd に問い合わせられないときは null
-    #[schema(required = true)]
-    bluetooth: Option<BluetoothStatusResponse>,
-}
-
-impl From<Status> for StatusResponse {
-    fn from(status: Status) -> Self {
-        Self {
-            state: status.state,
-            mode: status.mode,
-            switch_address: status.switch_address,
-            error: status.error,
-            player: status.player,
-            pending_input_seconds: status.pending_input_seconds,
-            input_epoch: status.input_epoch,
-            bluetooth: status.bluetooth.map(Into::into),
-        }
-    }
-}
-
-#[utoipa::path(get, path = "/api/status", tag = "connection", responses((status = 200, body = StatusResponse)))]
-pub(crate) async fn status(State(controller): State<Arc<Controller>>) -> Json<StatusResponse> {
-    Json(blocking(&controller, Controller::status).await.into())
+#[utoipa::path(get, path = "/api/status", tag = "connection", responses((status = 200, body = Status)))]
+pub(crate) async fn status(State(controller): State<Arc<Controller>>) -> Json<Status> {
+    Json(blocking(&controller, Controller::status).await)
 }
 
 #[derive(Serialize, ToSchema)]
@@ -142,7 +71,7 @@ pub(crate) struct ErrorResponse {
     responses(
         (
             status = 202,
-            body = StatusResponse,
+            body = Status,
             description = "待ち受けの今の状態。作る途中で controller が止まったときは state が crashed で、error に理由がある \
                            (RETRY_INTERVAL ごとに作り直す)"
         ),
@@ -157,13 +86,13 @@ pub(crate) struct ErrorResponse {
 )]
 pub(crate) async fn pair(
     State(controller): State<Arc<Controller>>,
-) -> Result<(StatusCode, Json<StatusResponse>), RequestError> {
+) -> Result<(StatusCode, Json<Status>), RequestError> {
     let status = blocking(&controller, |controller| {
         controller.pair()?;
         Ok::<_, RequestError>(controller.status())
     })
     .await?;
-    Ok((StatusCode::ACCEPTED, Json(status.into())))
+    Ok((StatusCode::ACCEPTED, Json(status)))
 }
 
 #[derive(ToSchema)]
@@ -203,7 +132,7 @@ impl ReconnectRequest {
     responses(
         (
             status = 202,
-            body = StatusResponse,
+            body = Status,
             description = "再接続か待ち受けの今の状態。作る途中で controller が止まったときは state が crashed で、error に理由が\
                            ある (RETRY_INTERVAL 秒以内に作り直す)"
         ),
@@ -227,26 +156,25 @@ pub(crate) async fn reconnect(
     State(controller): State<Arc<Controller>>,
     headers: HeaderMap,
     body: Bytes,
-) -> Result<(StatusCode, Json<StatusResponse>), Response> {
+) -> Result<(StatusCode, Json<Status>), Response> {
     let switch_address = ReconnectRequest::from_body(&headers, &body)?.and_then(|request| request.switch_address);
     let status = blocking(&controller, move |controller| {
         controller.reconnect(switch_address)?;
         Ok::<_, RequestError>(controller.status())
     })
-    .await
-    .map_err(IntoResponse::into_response)?;
-    Ok((StatusCode::ACCEPTED, Json(status.into())))
+    .await?;
+    Ok((StatusCode::ACCEPTED, Json(status)))
 }
 
 /// 接続を切り、/api/reconnect か /api/pair を送るまで接続しない (mode は stopped)。再接続の対象は残す。
-#[utoipa::path(post, path = "/api/disconnect", tag = "connection", responses((status = 200, body = StatusResponse)))]
-pub(crate) async fn disconnect(State(controller): State<Arc<Controller>>) -> Json<StatusResponse> {
+#[utoipa::path(post, path = "/api/disconnect", tag = "connection", responses((status = 200, body = Status)))]
+pub(crate) async fn disconnect(State(controller): State<Arc<Controller>>) -> Json<Status> {
     let status = blocking(&controller, |controller| {
         controller.disconnect();
         controller.status()
     })
     .await;
-    Json(status.into())
+    Json(status)
 }
 
 #[derive(ToSchema)]
@@ -366,8 +294,7 @@ async fn send_input(
     let macro_id = blocking(controller, move |controller| {
         controller.send_input(input, input_epoch.as_deref())
     })
-    .await
-    .map_err(IntoResponse::into_response)?;
+    .await?;
     Ok((StatusCode::ACCEPTED, Json(QueuedResponse { macro_id })))
 }
 
@@ -518,13 +445,13 @@ pub(crate) async fn clear(
     let input_epoch = blocking(&controller, move |controller| {
         controller.clear_input(input_epoch.as_deref())
     })
-    .await
-    .map_err(IntoResponse::into_response)?;
+    .await?;
     Ok((StatusCode::ACCEPTED, Json(ClearResponse { input_epoch })))
 }
 
 /// body の 1 つの誤り。
 #[derive(Serialize, ToSchema)]
+#[schema(as = ValidationError)]
 pub(crate) struct ValidationErrorItem {
     /// 誤りの種類
     r#type: &'static str,
@@ -535,6 +462,7 @@ pub(crate) struct ValidationErrorItem {
 }
 
 #[derive(Serialize, ToSchema)]
+#[schema(as = HTTPValidationError)]
 pub(crate) struct ValidationErrorResponse {
     detail: Vec<ValidationErrorItem>,
 }

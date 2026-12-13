@@ -85,7 +85,8 @@ health_check() {
   local status
   exec 3<>/dev/tcp/127.0.0.1/8000 || return
   printf 'GET /api/health HTTP/1.1\r\nHost: 127.0.0.1:8000\r\nConnection: close\r\n\r\n' >&3
-  read -r -t 2 _ status _ <&3
+  # 期限までに status line を読み切れないと、read は読んだ途中までを status に残すので、失敗を空の status にする
+  read -r -t 2 _ status _ <&3 || status=
   exec 3<&-
   [[ "${status}" == 200 ]]
 }

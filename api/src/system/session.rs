@@ -92,7 +92,7 @@ impl Session for SystemSession {
 
     fn stop(self: Box<Self>) {
         self.shared.stop.store(true, Ordering::SeqCst);
-        // 待つ処理は止める指示を 100 ms ごとに見るので、すぐ終わる
+        // socket と sleep の待ちは止める指示を 100 ms ごとに見る。D-Bus の呼び出しの途中なら、その応答か期限まで待つ
         let _ = self.thread.join();
     }
 }
@@ -163,7 +163,7 @@ impl<'a> Server<'a> {
         let bus = Bus::system(DBUS_TIMEOUT).map_err(dbus_failure("connect to D-Bus"))?;
         Ok(Self {
             shared,
-            protocol: Protocol::new(adapter_octets(adapter.address)),
+            protocol: Protocol::new(adapter.address),
             adapter,
             bus,
             input: InputQueue::default(),
@@ -240,22 +240,23 @@ impl<'a> Server<'a> {
 
     fn listen_once(&mut self) -> Result<(HidConnection, Address), Failure> {
         self.shared.update(|state| state.phase = SessionPhase::Connecting);
+        // handshake の途中で切れた接続の player 番号等を、次に接続してきた Switch の handshake に持ち越さない
+        self.protocol = Protocol::new(self.adapter.address);
         let create =
             || L2capSocket::new().map_err(|error| Failure::Fatal(format!("cannot create a Bluetooth socket: {error}")));
-        let control = create()?;
-        let interrupt = create()?;
+        let mut control = create()?;
+        let mut interrupt = create()?;
         // アダプタの address で bind できなければ、全アダプタで bind する
         if control.bind(Some(self.adapter.address), CONTROL_PSM).is_err()
             || interrupt.bind(Some(self.adapter.address), INTERRUPT_PSM).is_err()
         {
-            let control = create()?;
-            let interrupt = create()?;
+            control = create()?;
+            interrupt = create()?;
             for (socket, psm) in [(&control, CONTROL_PSM), (&interrupt, INTERRUPT_PSM)] {
                 socket
                     .bind(None, psm)
                     .map_err(|error| Failure::Fatal(format!("cannot bind the HID L2CAP PSMs 17 and 19: {error}")))?;
             }
-            return self.accept(&control, &interrupt);
         }
         self.accept(&control, &interrupt)
     }
@@ -283,7 +284,13 @@ impl<'a> Server<'a> {
             })
         };
         // HID では Switch が control channel を先につなぐので、interrupt channel を受けた時点で 2 本ともつながっている
-        let (control, _) = control.accept(self.stop(), || expired().map_or(Ok(()), Err))??;
+        let (control, control_peer) = control.accept(self.stop(), || expired().map_or(Ok(()), Err))??;
+        // 2 本は同じ Switch のものでなければ、HID の接続にならない
+        if control_peer != peer {
+            return Err(Failure::Connection(std::io::Error::other(format!(
+                "the HID channels came from different devices ({control_peer} and {peer})"
+            ))));
+        }
         // Switch の応答を促すため、空の入力の report を送る
         self.protocol.process(None);
         itr.send(&self.protocol.take_report())?;
@@ -478,7 +485,7 @@ impl<'a> Server<'a> {
         let address = self.switch_address.expect("a connected session has a Switch");
         for _ in 0..RECONNECT_ATTEMPTS {
             debug!("reconnecting to {address}");
-            self.protocol = Protocol::new(adapter_octets(self.adapter.address));
+            self.protocol = Protocol::new(self.adapter.address);
             let result = self.reconnect(address).and_then(|connection| {
                 self.handshake(&connection.interrupt, None)?;
                 Ok(connection)
@@ -500,7 +507,6 @@ impl<'a> Server<'a> {
             }
         }
         debug!("waiting for any Switch to connect");
-        self.protocol = Protocol::new(adapter_octets(self.adapter.address));
         // 待ち受けに戻って接続し直した Switch は、L と R を押すまで入力を受け付けない
         self.input.press_l_and_r();
         let (connection, peer) = self.connect()?;
@@ -629,11 +635,4 @@ impl LoopClock {
         }
         Ok(())
     }
-}
-
-/// device info の応答に入れる、こちらのアダプタの address (表記の順)。
-fn adapter_octets(address: Address) -> [u8; 6] {
-    let mut octets = address.to_le_bytes();
-    octets.reverse();
-    octets
 }

@@ -3,6 +3,7 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
+use std::time::Duration;
 
 use switch2_controller_api::app;
 use switch2_controller_api::bluetooth::SystemClock;
@@ -12,10 +13,14 @@ use switch2_controller_api::system::SystemBluetooth;
 use switch2_controller_api::systemd::Notifier;
 use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
-use tracing::error;
+use tokio::sync::Notify;
+use tracing::{error, warn};
 
 /// API が待ち受ける address
 const LISTEN_ADDRESS: &str = "0.0.0.0:8000";
+/// 止める指示を受けてから、受けている要求を待つ時間の上限。systemd が止めるのを待つ時間 (TimeoutStopSec の既定の 90 秒) より
+/// 十分短くする
+const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(10);
 
 fn main() -> ExitCode {
     // journal が時刻を付けるので、時刻は出さない
@@ -72,10 +77,29 @@ fn run() -> Result<(), String> {
             .await
             .map_err(|error| format!("cannot listen on {LISTEN_ADDRESS}: {error}"))?;
         let app = app::router(Arc::clone(&controller), Arc::new(settings), &static_directory);
-        app::serve(listener, app, &notifier, shutdown_requested())
-            .await
-            .map_err(|error| format!("the server failed: {error}"))
+        let shutdown = Arc::new(Notify::new());
+        let serving = app::serve(listener, app, &notifier, {
+            let shutdown = Arc::clone(&shutdown);
+            async move { shutdown.notified().await }
+        });
+        tokio::pin!(serving);
+        let result = tokio::select! {
+            result = &mut serving => result,
+            () = shutdown_requested() => {
+                shutdown.notify_one();
+                // 受けている要求は終えるまで待つが、header や body を送り切らない client の接続で、controller の後始末
+                // (session の停止と再接続の対象の保存) まで進めなくならないよう、待つ時間に上限を置く
+                tokio::time::timeout(SHUTDOWN_TIMEOUT, serving).await.unwrap_or_else(|_| {
+                    warn!("stopping without waiting for the remaining connections");
+                    Ok(())
+                })
+            }
+        };
+        result.map_err(|error| format!("the server failed: {error}"))
     });
+    // 止めた後の要求が controller を作り直さないよう、先に runtime を止める。接続の task は捨て、始まった Controller の呼び出し
+    // (blocking の thread) は終えるまで待つ
+    drop(runtime);
     controller.close();
     served
 }

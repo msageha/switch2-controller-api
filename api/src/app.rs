@@ -108,7 +108,7 @@ async fn reject_cross_site_and_oversized_requests(
         && !is_safe
         && !origin
             .to_str()
-            .is_ok_and(|origin| is_own_origin(origin, host, &request_scheme(&request, &settings)))
+            .is_ok_and(|origin| is_own_origin(origin, host, request_scheme(&request, &settings)))
     {
         return error(StatusCode::FORBIDDEN, "cross-origin requests are not allowed");
     }
@@ -116,21 +116,17 @@ async fn reject_cross_site_and_oversized_requests(
     let (parts, body) = request.into_parts();
     let body = match Limited::new(body, MAX_BODY_SIZE).collect().await {
         Ok(collected) => collected.to_bytes(),
-        Err(error) if error.downcast_ref::<LengthLimitError>().is_some() => {
-            return error_response_too_large();
+        Err(failure) if failure.downcast_ref::<LengthLimitError>().is_some() => {
+            return error(StatusCode::PAYLOAD_TOO_LARGE, "the request body is larger than 1 MiB");
         }
         Err(_) => return error(StatusCode::BAD_REQUEST, "the request body could not be read"),
     };
     next.run(Request::from_parts(parts, Body::from(body))).await
 }
 
-fn error_response_too_large() -> Response {
-    error(StatusCode::PAYLOAD_TOO_LARGE, "the request body is larger than 1 MiB")
-}
-
 /// 要求の URL の scheme。TLS を終える reverse proxy (FORWARDED_ALLOW_IPS の接続元) が付けた X-Forwarded-Proto を使い、
 /// 無ければ http。
-fn request_scheme(request: &Request, settings: &Settings) -> String {
+fn request_scheme(request: &Request, settings: &Settings) -> &'static str {
     let peer = request
         .extensions()
         .get::<ConnectInfo<SocketAddr>>()
@@ -143,10 +139,10 @@ fn request_scheme(request: &Request, settings: &Settings) -> String {
         .next_back()
         .and_then(|value| value.to_str().ok())
         .map(str::trim)
-        .filter(|proto| ["http", "https", "ws", "wss"].contains(proto));
+        .and_then(|proto| ["http", "https", "ws", "wss"].into_iter().find(|known| *known == proto));
     match (peer, forwarded) {
-        (Some(peer), Some(proto)) if settings.forwarded_allow_ips.allows(peer) => proto.to_owned(),
-        _ => "http".to_owned(),
+        (Some(peer), Some(proto)) if settings.forwarded_allow_ips.allows(peer) => proto,
+        _ => "http",
     }
 }
 
@@ -196,19 +192,8 @@ fn is_allowed_host_name(name: &str, settings: &Settings) -> bool {
     name == "localhost" || settings.allowed_hosts.contains(name) || name.parse::<IpAddr>().is_ok()
 }
 
-/// `origin` が、要求を受けた API 自身の origin (URL の scheme と Host) か。
+/// `origin` が、要求を受けた API 自身の origin (URL の scheme と Host) か。ブラウザは Origin を `<scheme>://<host>[:<port>]`
+/// の形で、Host と同じく既定の port を省いて送るので、大文字と小文字を区別せずに文字列で比べる。
 fn is_own_origin(origin: &str, host: &str, scheme: &str) -> bool {
-    let origin = origin.to_ascii_lowercase();
-    let Some((origin_scheme, rest)) = origin.split_once(':') else {
-        return false;
-    };
-    let Some(authority) = rest.strip_prefix("//") else {
-        return false;
-    };
-    let authority = authority.split(['/', '?', '#']).next().unwrap_or_default();
-    // 閉じていない IPv6 の括弧など、URL として読めない Origin
-    if authority.contains('[') != authority.contains(']') {
-        return false;
-    }
-    origin_scheme == scheme && authority == host.to_ascii_lowercase()
+    origin.eq_ignore_ascii_case(&format!("{scheme}://{host}"))
 }
