@@ -43,8 +43,7 @@ const SESSION_START_POLL: Duration = Duration::from_millis(33);
 ///
 /// - disconnected: controller が無い (再接続の対象が無い、mode が stopped、作るのに失敗した後、起動の直後の最初の確認の前)
 /// - initializing: controller を作っている (前の controller を止めてから、アダプタを設定し終えるまで)
-/// - connecting: Switch からの接続 (ペアリング・再接続) を待ち受けている。接続してきた Switch との初期化の間と、
-///   mode が reconnect の待ち受けに対象と別の Switch が接続してから切るまでも含む
+/// - connecting: Switch からの接続 (ペアリング・再接続) を待ち受けている。接続してきた Switch との初期化の間も含む
 /// - reconnecting: こちらから Switch へ接続している。接続した後、Switch が handshake で player 番号を決めるまでを含む
 /// - connected: 再接続の対象の Switch に接続し、Switch が player 番号を決めた。入力を受け付ける
 /// - crashed: controller が止まった。mode が pairing か、再接続の対象があれば、RETRY_INTERVAL 秒以内に作り直す
@@ -323,13 +322,8 @@ impl Controller {
             // close から戻った後に watcher が systemd へ通知しないよう、周期の途中なら終えるまで待つ
             watcher.join().expect("the watcher does not panic");
         }
-        {
-            let _operation = lock(&self.operation);
-            // 止めるまでにペアリングを終えた Switch も再接続の対象に写す
-            if let Some((index, stopped)) = self.detach() {
-                lock(&self.state).record(&Snapshot { index, state: stopped });
-            }
-        }
+        let _operation = lock(&self.operation);
+        self.detach();
         // ペアリングで決まった key は接続を終えるより先に届くので、session を止めてから、届いた key を受け取り切って保存する
         if let Some(receiver) = receiver {
             self.link_keys_closing.store(true, Ordering::SeqCst);
@@ -346,16 +340,10 @@ impl Controller {
     /// Bluetooth のアダプタを使えない。
     pub fn pair(&self) -> Result<(), RequestError> {
         let _operation = lock(&self.operation);
-        let previous = {
-            let mut state = lock(&self.state);
-            state.refresh();
-            state.mode = ConnectionMode::Pairing;
-            state.attaching = true;
-            // 前の controller に接続していた Switch を、このペアリングで接続した Switch と見なさないよう、mode を変えたのと
-            // 同じ lock で外す
-            state.session.take()
-        };
-        stop_session(previous);
+        lock(&self.state).attaching = true;
+        // 前の controller に接続していた Switch を、このペアリングで接続した Switch と見なさないよう、外してから mode を変える
+        self.detach();
+        lock(&self.state).mode = ConnectionMode::Pairing;
         self.save_target();
         self.attach(SessionTarget::AnySwitch)?;
         Ok(())
@@ -391,38 +379,32 @@ impl Controller {
                      connection until the Switch connects again; send /api/disconnect first"
                 )));
             }
+            state.attaching = true;
+            state.session.take()
+        };
+        self.stop_session(previous);
+        {
+            let mut state = lock(&self.state);
             state.switch_address = Some(address);
             state.mode = ConnectionMode::Reconnect;
             // 接続し直すよう頼まれたときは、それまでに失敗が続いていても、失敗の直後から早く試し直す
             state.reconnect_retry_interval = MIN_RETRY_INTERVAL;
-            state.attaching = true;
-            // 対象を変えた後に前の controller が入力を受け付けないよう、同じ lock で外す
-            state.session.take()
-        };
-        stop_session(previous);
+        }
         self.save_target();
-        self.attach(session_target(Some(address), bonded))?;
+        // link key が無い相手には、こちらから接続しても認証できないので待ち受ける
+        self.attach(if bonded {
+            SessionTarget::Reconnect(address)
+        } else {
+            SessionTarget::Listen(address)
+        })?;
         Ok(())
     }
 
     /// 接続を切り、/api/reconnect か /api/pair を送るまで接続しない。再接続の対象は残す。
     pub fn disconnect(&self) {
         let _operation = lock(&self.operation);
-        let previous = {
-            let mut state = lock(&self.state);
-            state.refresh();
-            // 切断を受けた後に入力を受け付けないよう、mode を変える前に外す
-            state.session.take()
-        };
-        let stopped = stop_session(previous);
-        {
-            let mut state = lock(&self.state);
-            // 止めるまでにペアリングを終えた Switch も再接続の対象に写してから、接続を止める
-            if let Some((index, stopped)) = stopped {
-                state.record(&Snapshot { index, state: stopped });
-            }
-            state.mode = ConnectionMode::Stopped;
-        }
+        self.detach();
+        lock(&self.state).mode = ConnectionMode::Stopped;
         self.save_target();
     }
 
@@ -541,9 +523,9 @@ impl Controller {
             return Err(RequestError::InputBacklog {
                 message: format!(
                     "{:.0}s of input is waiting; wait or send /api/clear",
-                    (Duration::from_secs(pending_cycles) / CYCLES_PER_SECOND).as_secs_f64()
+                    input_duration(pending_cycles).as_secs_f64()
                 ),
-                retry_after: Duration::from_secs(pending_cycles - MAX_PENDING_INPUT_CYCLES) / CYCLES_PER_SECOND,
+                retry_after: input_duration(pending_cycles - MAX_PENDING_INPUT_CYCLES),
             });
         }
         let id = new_input_id();
@@ -601,10 +583,18 @@ impl Controller {
         result
     }
 
-    /// controller を外し、止まるまで待つ (止まるのは state の lock を離してから待つ)。止まったときの状態を返す。
-    fn detach(&self) -> Option<(u64, SessionState)> {
+    /// controller を外し、止まるまで待つ (止まるのは state の lock を離してから待つ)。
+    fn detach(&self) {
         let session = lock(&self.state).session.take();
-        stop_session(session)
+        self.stop_session(session);
+    }
+
+    /// state から外した `session` を止め、止まるまで待つ。止まるまでにペアリングを終えた Switch も再接続の対象に写す。
+    fn stop_session(&self, session: Option<(u64, Box<dyn Session>)>) {
+        if let Some((index, session)) = session {
+            let stopped = session.stop();
+            lock(&self.state).record(&Snapshot { index, state: stopped });
+        }
     }
 
     /// 再接続の対象と mode と、対象の link key を file に残す。接続を変える操作 (`operation` の lock を持つ) から呼ぶ。
@@ -752,7 +742,7 @@ impl Controller {
 
     fn tick(&self) -> Result<(), AdapterUnavailableError> {
         let now = self.now();
-        let (snapshot, connection_state, other, target) = {
+        let (snapshot, connection_state) = {
             let mut state = lock(&self.state);
             let (snapshot, connection_state) = state.refresh();
             let index = state.session.as_ref().map(|(index, _)| *index);
@@ -769,38 +759,12 @@ impl Controller {
                     state.error.as_deref().unwrap_or_default()
                 );
             }
-            let other = snapshot
-                .as_ref()
-                .filter(|_| connection_state == ConnectionState::Connecting)
-                .and_then(|snapshot| other_switch(&snapshot.state, state.switch_address));
-            if let Some(other) = other {
-                warn!(
-                    "{other} connected instead of {}; disconnecting it",
-                    state
-                        .switch_address
-                        .map(|address| address.to_string())
-                        .unwrap_or_default()
-                );
-                // 切った後は作り直すので、その間も initializing と答える
-                state.attaching = true;
-            }
-            (snapshot, connection_state, other, state.switch_address)
+            (snapshot, connection_state)
         };
         // file には今の対象と mode を写す (ペアリングで接続した Switch と、最初の起動で SWITCH_ADDRESS から決めた対象を含む)
         self.save_target();
         if connection_state == ConnectionState::Connected {
             return Ok(());
-        }
-        if other.is_some() {
-            // 待ち受けを塞がないよう、RETRY_INTERVAL を待たずに切る。bluetoothd に問い合わせられないときも切り、作り直すのは
-            // 問い合わせられるようになってから (下の再接続の経路) にする
-            self.detach();
-            let bonded = match target {
-                Some(target) => self.has_link_key(target),
-                None => Ok(false),
-            };
-            let bonded = bonded.inspect_err(|_| lock(&self.state).attaching = false)?;
-            return self.attach(session_target(target, bonded));
         }
         self.retry_connection(snapshot.as_ref(), connection_state, now)
     }
@@ -874,8 +838,7 @@ impl State {
     /// 今の controller の session の状態の写しと接続の状態を返し、接続の結果を再接続の対象・mode・error に写す。
     ///
     /// 状態・接続先・接続の番号は、別々に読むと間に切断と再接続が挟まりうるので、1 回で読んだ写しから決める。state の lock
-    /// を持つどの入口もこれで読むので、watcher の周期を待たずに、応答と入力の判断が同じ写しにそろう。controller を外す・
-    /// 作り直す前にも呼び、ペアリングで接続した Switch を失わない。
+    /// を持つどの入口もこれで読むので、watcher の周期を待たずに、応答と入力の判断が同じ写しにそろう。
     fn refresh(&mut self) -> (Option<Snapshot>, ConnectionState) {
         let Some((index, session)) = &self.session else {
             let connection_state = if self.attaching {
@@ -904,7 +867,7 @@ impl State {
             self.switch_address = Some(paired);
             self.mode = ConnectionMode::Reconnect;
         }
-        let connection_state = connection_state(&snapshot.state, self.switch_address);
+        let connection_state = connection_state(&snapshot.state);
         // 失敗の理由は作り直した後も接続するまで残し、再接続の試行の間隔は接続するまで延ばし続ける
         match (&snapshot.state.phase, connection_state) {
             (_, ConnectionState::Connected) => {
@@ -984,21 +947,8 @@ impl State {
     }
 }
 
-/// 再接続の対象 `target` に接続する session の相手。link key があれば (`bonded`) こちらから接続し、無ければ待ち受ける。
-fn session_target(target: Option<Address>, bonded: bool) -> SessionTarget {
-    match target {
-        None => SessionTarget::AnySwitch,
-        Some(address) if bonded => SessionTarget::Reconnect(address),
-        Some(address) => SessionTarget::Listen(address),
-    }
-}
-
-/// session の状態の写しと再接続の対象から決めた接続の状態。
-fn connection_state(session: &SessionState, target: Option<Address>) -> ConnectionState {
-    // 対象と別の Switch は入力を送る相手ではないので、対象の接続を待っている状態とする (watcher が切る)
-    if other_switch(session, target).is_some() {
-        return ConnectionState::Connecting;
-    }
+/// session の状態の写しから決めた接続の状態。
+fn connection_state(session: &SessionState) -> ConnectionState {
     match session.phase {
         SessionPhase::Initializing => ConnectionState::Initializing,
         SessionPhase::Connecting | SessionPhase::Handshaking => ConnectionState::Connecting,
@@ -1011,19 +961,9 @@ fn connection_state(session: &SessionState, target: Option<Address>) -> Connecti
     }
 }
 
-/// 再接続の対象と別の Switch に接続しているか、切断の後にその Switch へ再接続しているなら、その Switch。
-///
-/// 待ち受けにはどの Switch も接続でき、session は切断の後、最後に接続した Switch へ再接続する。作ったばかりの session が
-/// 対象へ再接続している間は、接続先がまだ記録されていない (None)。
-fn other_switch(session: &SessionState, target: Option<Address>) -> Option<Address> {
-    let peer = session.last_connection?;
-    let connected = matches!(session.phase, SessionPhase::Connected | SessionPhase::Reconnecting);
-    (connected && Some(peer) != target).then_some(peer)
-}
-
-/// `session` があれば止め、止まるまで待つ。止まったときの状態を返す。
-fn stop_session(session: Option<(u64, Box<dyn Session>)>) -> Option<(u64, SessionState)> {
-    session.map(|(index, session)| (index, session.stop()))
+/// `cycles` 周期分の入力を送る時間。
+fn input_duration(cycles: u64) -> Duration {
+    Duration::from_secs(cycles) / CYCLES_PER_SECOND
 }
 
 fn new_input_id() -> String {

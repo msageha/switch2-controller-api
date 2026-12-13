@@ -249,8 +249,6 @@ pub struct SessionState {
     pub player: Option<u8>,
     /// 待ち受けで最初に接続を受けた Switch
     pub first_connection: Option<Address>,
-    /// 最後に接続した Switch
-    pub last_connection: Option<Address>,
     /// 最後に実行し終えた入力の ID と、終えた時刻 ([`Clock::now`])
     pub finished_input: Option<(String, Duration)>,
 }
@@ -263,18 +261,17 @@ impl SessionState {
             connection: 0,
             player: None,
             first_connection: None,
-            last_connection: None,
             finished_input: None,
         }
     }
 }
 
-/// session が接続する Switch。
+/// session が接続する Switch。session は対象と別の Switch からの接続を handshake の前に切り、対象とだけ接続する。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SessionTarget {
     /// どの Switch からの接続も待ち受ける (ペアリング)。最初に接続した Switch を対象とする
     AnySwitch,
-    /// 対象の Switch からの接続を待ち受ける (待ち受けにはほかの Switch も接続できる)
+    /// 対象の Switch からの接続を待ち受ける
     Listen(Address),
     /// 対象の Switch へこちらから接続し、できなければ待ち受ける
     Reconnect(Address),

@@ -157,10 +157,8 @@ struct Server<'a> {
     protocol: Protocol,
     input: InputQueue,
     connection: u64,
-    /// 再接続の対象。ペアリングの待ち受けでは、最初に接続した Switch
+    /// 接続を受ける Switch。ペアリングの待ち受けでは、最初に接続した Switch に決まる
     target: Option<Address>,
-    /// 最後に接続した Switch
-    switch_address: Option<Address>,
 }
 
 impl<'a> Server<'a> {
@@ -177,7 +175,6 @@ impl<'a> Server<'a> {
                 SessionTarget::AnySwitch => None,
                 SessionTarget::Listen(address) | SessionTarget::Reconnect(address) => Some(address),
             },
-            switch_address: None,
         })
     }
 
@@ -199,10 +196,8 @@ impl<'a> Server<'a> {
             SessionTarget::Listen(_) | SessionTarget::AnySwitch => self.connect()?,
         };
         self.target.get_or_insert(peer);
-        self.switch_address = Some(peer);
         let player = self.protocol.player;
         self.shared.update(|state| {
-            state.last_connection = Some(peer);
             state.phase = SessionPhase::Connected;
             state.player = player;
         });
@@ -315,12 +310,10 @@ impl<'a> Server<'a> {
         self.protocol.process(None);
         itr.send(&self.protocol.take_report())?;
         self.handshake(&itr, Some(accepted_at))?;
-        // connected を書く前に接続先を残す。API が対象と別の Switch を見分け、入力を送らないようにする。最初に接続を受けた
-        // Switch も別に残し、API が状態を読む前にその Switch の切断と別の Switch の接続が続いても、ペアリングで再接続の対象に
-        // する Switch が替わらないようにする
+        // ペアリングでは API がこの Switch を再接続の対象にする。connected を書く前に残し、API が connected を見たときには
+        // 対象が決まっているようにする
         self.shared.update(|state| {
             state.first_connection.get_or_insert(peer);
-            state.last_connection = Some(peer);
         });
         Ok((
             HidConnection {
@@ -504,7 +497,7 @@ impl<'a> Server<'a> {
             state.connection = connection;
         });
         self.input.discard();
-        let address = self.switch_address.expect("a connected session has a Switch");
+        let address = self.target.expect("a connected session has a Switch");
         for _ in 0..RECONNECT_ATTEMPTS {
             debug!("reconnecting to {address}");
             self.protocol = Protocol::new(self.adapter.address);
@@ -530,10 +523,9 @@ impl<'a> Server<'a> {
         }
         debug!("waiting for {address} to connect again");
         // 待ち受けは再接続の対象 (この session が接続した Switch) だけを受け付け、ほかの Switch は handshake の前に切る
-        let (connection, peer) = self.connect()?;
+        let (connection, _) = self.connect()?;
         // 待ち受けに戻って接続し直した Switch は、L と R を押すまで入力を受け付けない
         self.input.press_l_and_r();
-        self.switch_address = Some(peer);
         let player = self.protocol.player;
         self.shared.update(|state| {
             state.phase = SessionPhase::Connected;

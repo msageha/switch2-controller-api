@@ -84,7 +84,7 @@ enum Start {
     /// 作る途中で、理由を残して止まる
     Fails(String),
     /// initializing から、reconnecting を経ずに Switch へ接続する (API が reconnecting を見る前に接続を終えた場合)
-    ConnectsWhileInitializing(Address),
+    ConnectsWhileInitializing,
 }
 
 /// BlueZ が知っている機器の状態。
@@ -103,6 +103,8 @@ pub const BONDED: DeviceFlags = DeviceFlags {
 
 struct FakeSession {
     state: Arc<Mutex<SessionState>>,
+    /// 接続を受ける Switch。ペアリングの待ち受けでは、最初に接続した Switch
+    target: Option<Address>,
     stopped: bool,
 }
 
@@ -173,15 +175,27 @@ impl Switches {
         change(&mut self.current_session().lock().expect("not poisoned"));
     }
 
-    /// 今の session に `address` の Switch が接続し、player 1 を割り当てる。
+    /// 今の session に `address` の Switch が接続し、player 1 を割り当てる。session の対象と別の Switch は、実際の session
+    /// と同じく handshake の前に切られ、session の状態は変わらない。
     pub fn connect(&self, address: &str) {
         let address = self::address(address);
-        self.update_session(|state| {
-            state.first_connection.get_or_insert(address);
-            state.phase = SessionPhase::Connected;
-            state.last_connection = Some(address);
-            state.player = Some(1);
-        });
+        let state = {
+            let mut world = self.world();
+            let session = world
+                .sessions
+                .iter_mut()
+                .rev()
+                .find(|session| !session.stopped)
+                .expect("a controller exists");
+            if *session.target.get_or_insert(address) != address {
+                return;
+            }
+            Arc::clone(&session.state)
+        };
+        let mut state = state.lock().expect("not poisoned");
+        state.first_connection.get_or_insert(address);
+        state.phase = SessionPhase::Connected;
+        state.player = Some(1);
     }
 
     /// 今の session と Switch の接続が切れ、session が同じ Switch へ再接続を始める (session は切断を検知するたびに接続の
@@ -217,8 +231,8 @@ impl Switches {
         self.world().next_start = Some(Start::Fails(error.to_owned()));
     }
 
-    pub fn next_controller_connects_while_initializing(&self, address: &str) {
-        self.world().next_start = Some(Start::ConnectsWhileInitializing(self::address(address)));
+    pub fn next_controller_connects_while_initializing(&self) {
+        self.world().next_start = Some(Start::ConnectsWhileInitializing);
     }
 
     pub fn created(&self) -> Vec<Option<String>> {
@@ -348,20 +362,23 @@ impl Bluetooth for Switches {
         match world.next_start.take() {
             None => {}
             Some(Start::Fails(error)) => state.lock().expect("not poisoned").phase = SessionPhase::Crashed(error),
-            Some(Start::ConnectsWhileInitializing(address)) => {
+            Some(Start::ConnectsWhileInitializing) => {
                 state.lock().expect("not poisoned").phase = SessionPhase::Initializing;
                 let state = Arc::clone(&state);
                 thread::spawn(move || {
                     thread::sleep(Duration::from_millis(200));
                     let mut state = state.lock().expect("not poisoned");
                     state.phase = SessionPhase::Connected;
-                    state.last_connection = Some(address);
                     state.player = Some(1);
                 });
             }
         }
         world.sessions.push(FakeSession {
             state: Arc::clone(&state),
+            target: match target {
+                SessionTarget::AnySwitch => None,
+                SessionTarget::Listen(address) | SessionTarget::Reconnect(address) => Some(address),
+            },
             stopped: false,
         });
         let index = world.sessions.len() - 1;

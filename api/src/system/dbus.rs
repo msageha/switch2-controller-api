@@ -4,16 +4,10 @@
 //! (session の thread と、tokio の blocking thread) からだけ呼ぶ。
 
 use std::collections::HashMap;
-use std::future::poll_fn;
-use std::pin::pin;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, RecvTimeoutError};
-use std::sync::{Arc, Mutex, PoisonError};
-use std::task::{Poll, Waker};
-use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use zbus::{Connection, ObjectPath, OwnedObjectPath, OwnedVariant, Variant};
+use zruntime::SharedRuntime;
 
 use agent::Agent;
 
@@ -36,15 +30,22 @@ impl Bus {
     ///
     /// system bus に接続できないか、`timeout` までに接続を終えられない。
     pub fn system(timeout: Duration) -> zbus::Result<Self> {
+        let deadline = Instant::now() + timeout;
         let connecting = zbus::connection::Builder::system().method_timeout(timeout).build();
-        block_on_within(timeout, connecting)?
-            .unwrap_or_else(|| {
-                Err(zbus::Error::Failure(format!(
-                    "the system bus did not finish the connection within {}s",
-                    timeout.as_secs()
-                )))
-            })
-            .map(Self)
+        // method_timeout は接続した後の呼び出しにしか効かず、zbus は接続の待ちに期限を掛ける手段を公開しないので、zbus が
+        // 接続を動かす runtime の timer で打ち切る
+        zbus::block_on(async {
+            SharedRuntime::current()?
+                .timeout_at(deadline, connecting)
+                .await
+                .map_err(|_| {
+                    zbus::Error::Failure(format!(
+                        "the system bus did not finish the connection within {}s",
+                        timeout.as_secs()
+                    ))
+                })?
+        })
+        .map(Self)
     }
 
     fn call<B>(&self, path: &str, interface: &str, method: &str, body: &B) -> zbus::Result<zbus::Message>
@@ -151,46 +152,6 @@ impl Bus {
         )?;
         Ok(())
     }
-}
-
-/// `future` を、最長 `timeout` の間 [`zbus::block_on`] で進める。期限を過ぎたら None。
-///
-/// # Errors
-///
-/// 期限を測る thread を作れない。
-///
-/// zbus の executor は timer を公開しないので、期限は別の thread で測り、過ぎたら future を待つ thread を起こす。
-fn block_on_within<F: Future>(timeout: Duration, future: F) -> std::io::Result<Option<F::Output>> {
-    #[derive(Default)]
-    struct Deadline {
-        passed: AtomicBool,
-        waker: Mutex<Option<Waker>>,
-    }
-    let deadline = Arc::new(Deadline::default());
-    // future が先に終わったら、送る側を落として timer の thread を終える
-    let (_finished, finishing) = mpsc::channel::<()>();
-    let timer = Arc::clone(&deadline);
-    thread::Builder::new().name("dbus-deadline".to_owned()).spawn(move || {
-        if finishing.recv_timeout(timeout) == Err(RecvTimeoutError::Timeout) {
-            timer.passed.store(true, Ordering::SeqCst);
-            if let Some(waker) = timer.waker.lock().unwrap_or_else(PoisonError::into_inner).take() {
-                waker.wake();
-            }
-        }
-    })?;
-    let mut future = pin!(future);
-    Ok(zbus::block_on(poll_fn(|context| {
-        if let Poll::Ready(output) = future.as_mut().poll(context) {
-            return Poll::Ready(Some(output));
-        }
-        // waker を置いてから期限を見る。先に期限を見ると、その間に過ぎた期限の wake を取りこぼす
-        *deadline.waker.lock().unwrap_or_else(PoisonError::into_inner) = Some(context.waker().clone());
-        if deadline.passed.load(Ordering::SeqCst) {
-            Poll::Ready(None)
-        } else {
-            Poll::Pending
-        }
-    })))
 }
 
 fn string_property(properties: &HashMap<String, OwnedVariant>, name: &str) -> Option<String> {
