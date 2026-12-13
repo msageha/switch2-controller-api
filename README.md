@@ -33,7 +33,7 @@ DEPLOY_HOST=<user>@<host> mise run deploy
 `deploy/install.sh` が接続先で次を行います。
 
 1. BlueZ と、依存の build に要るパッケージを apt で入れる
-2. `uv.lock` で固定した依存の venv を `/opt/switch2-controller-api/venvs/` の下に新しく作る。依存は `pyproject.toml` の index (`https://pypi.flatt.tech/simple/`) から取得する
+2. `api/uv.lock` で固定した依存の venv を `/opt/switch2-controller-api/venvs/` の下に新しく作る。依存は `api/pyproject.toml` の index (`https://pypi.flatt.tech/simple/`) から取得する
 3. 新しい版を import でき、今の設定 (`/etc/switch2-controller-api.env`) を受け付けることを確かめる
 4. bluetoothd を plugin なしで起動する drop-in (`deploy/bluetooth-override.conf` を `/etc/systemd/system/bluetooth.service.d/switch2-controller-api.conf` に置く) と、API の systemd unit (`deploy/switch2-controller-api.service`) を入れる
 5. API を止めて `/opt/switch2-controller-api/.venv` (symlink) を新しい venv に向け直し、起動する
@@ -139,7 +139,7 @@ macro は 65,536 文字までです。合わない macro には、ほかの検�
 
 ## 開発
 
-[mise](https://mise.jdx.dev/) を使います。
+[mise](https://mise.jdx.dev/) を使います。API サーバーの Python のプロジェクト (`pyproject.toml`・`uv.lock`・`.python-version`・`src/`・`tests/`) は `api/` の下にあり、Python を扱う `mise run` のタスクは、どこから実行しても `api/` で動きます。
 
 ```bash
 mise trust    # このディレクトリの mise.toml を信頼する (初回のみ)
@@ -148,21 +148,21 @@ mise install  # mise.lock で固定した版のツールを入れ、git hook (pr
 
 main を checkout したままの `git commit` は hook が止めるので、作業はブランチで行います。commit 時の hook は整形 (dprint・ruff)・lint (ruff・shellcheck・jactionlint・zizmor・typos)・staged の差分の secret スキャン (gitleaks)・commit message の検査 (commitlint、Conventional Commits) を行います。CI (`.github/workflows/`) は PR ごとに同じ hook を全ファイルに実行し、x86_64 と arm64 の Debian 13 の container で本番と同じ手順による依存の build・import・テスト (`mise run check-runtime`)、全履歴の secret スキャン、PR タイトルの検査も行います。
 
-テスト (`tests/`) は、API に HTTP の要求を送って確かめます (uvicorn の `Server` で起動するものを含む)。Bluetooth の向こう側にあたる、nuxbt が起動する process (controller を管理する process、ペアリングを承認する agent、状態を共有する Manager、controller ごとの process) と、bluetoothd との D-Bus の接続 (`dbus.SystemBus`)、link key の受け取りと kernel への戻し・接続の切断に使う kernel の Bluetooth の管理 interface (MGMT) は偽物に置き換えるので、Switch とアダプタは要りません。HTTP から作れない controller の process の失敗と、設定の検証は、それぞれの入口 (`tests/test_controller_process.py`・`tests/test_settings.py`) から確かめます。unit の起動コマンド (uvicorn の CLI) と、nuxbt の process の起動・agent の BlueZ への登録 (D-Bus と GLib の main loop) は、テストを通らず、deploy の最後の確認で確かめます。MGMT の命令と event は、テストも deploy の確認も通らないので、実機で確かめます。nuxbt が依存する dbus-python と PyGObject は Linux でしか build できないので、手元の検査は dev の依存 (ruff) だけで行い、テストは `mise run check-runtime` (CI と同じく Debian 13 で root) で実行します。
+テスト (`api/tests/`) は、API に HTTP の要求を送って確かめます (uvicorn の `Server` で起動するものを含む)。Bluetooth の向こう側にあたる、nuxbt が起動する process (controller を管理する process、ペアリングを承認する agent、状態を共有する Manager、controller ごとの process) と、bluetoothd との D-Bus の接続 (`dbus.SystemBus`)、link key の受け取りと kernel への戻し・接続の切断に使う kernel の Bluetooth の管理 interface (MGMT) は偽物に置き換えるので、Switch とアダプタは要りません。HTTP から作れない controller の process の失敗と、設定の検証は、それぞれの入口 (`api/tests/test_controller_process.py`・`api/tests/test_settings.py`) から確かめます。unit の起動コマンド (uvicorn の CLI) と、nuxbt の process の起動・agent の BlueZ への登録 (D-Bus と GLib の main loop) は、テストを通らず、deploy の最後の確認で確かめます。MGMT の命令と event は、テストも deploy の確認も通らないので、実機で確かめます。nuxbt が依存する dbus-python と PyGObject は Linux でしか build できないので、手元の検査は dev の依存 (ruff) だけで行い、テストは `mise run check-runtime` (CI と同じく Debian 13 で root) で実行します。
 
 ### 依存の更新
 
 [Renovate](https://docs.renovatebot.com/) が [dope-corp/.github の preset](https://github.com/dope-corp/.github/blob/main/renovate-preset.json) (使う版は `.github/renovate.json` の `extends` で固定する) で、毎週月曜 9 時前 (Asia/Tokyo) に更新の PR を作ります。版の更新は公開から 7 日たってから PR になります。
 
-| 対象                                       | 7 日の猶予をかける設定                        |
-| ------------------------------------------ | --------------------------------------------- |
-| Renovate が作る版の更新の PR               | preset の `minimumReleaseAge`                 |
-| `uv.lock` の再解決 (`lockFileMaintenance`) | `pyproject.toml` の `[tool.uv] exclude-newer` |
-| 手元の `mise use` / `mise upgrade`         | `mise.toml` の `minimum_release_age`          |
+| 対象                                           | 7 日の猶予をかける設定                            |
+| ---------------------------------------------- | ------------------------------------------------- |
+| Renovate が作る版の更新の PR                   | preset の `minimumReleaseAge`                     |
+| `api/uv.lock` の再解決 (`lockFileMaintenance`) | `api/pyproject.toml` の `[tool.uv] exclude-newer` |
+| 手元の `mise use` / `mise upgrade`             | `mise.toml` の `minimum_release_age`              |
 
 次は 7 日を待たずに PR になります。脆弱性の alert による更新 (自動では merge しない)、dope-corp/.github の preset と reusable workflow の更新 (minor / patch は自動で merge する)、action の同じ tag のまま commit SHA だけが変わる更新 (digest) です。Docker の image の digest は、Docker Hub がその tag を最後に push した時刻から 7 日を待ちます。prek が hook 用に作る隔離環境 (commitlint 等) の推移的な依存にも猶予はかかりません。
 
-minor / patch、`uv.lock` の再解決、CI の verify job が使う Debian の image の digest は、CI が通れば Renovate が自動で merge します。nuxbt は `nuxbt_patches.py` が内部を差し替えるので版を固定し、更新の PR は自動で merge しません。差し替えが今も効くかを実機で確かめ (テストは、controller の process で動く差し替えの多くを通りません)、`src/switch2_controller_api/nuxbt_patches.py` の `_PATCHED_NUXBT_VERSION` を同じ PR で新しい版に変えてから、手で merge します (変えないと import で止まり、CI の verify job が落ちます)。`.python-version` の Python の minor は、nuxbt 等の対応を確かめてから手で上げます。`mise.toml` の `[tools]` を手で変えたら、`mise lock` で `mise.lock` を追従させて同じ commit に含めます。
+minor / patch、`api/uv.lock` の再解決、CI の verify job が使う Debian の image の digest は、CI が通れば Renovate が自動で merge します。nuxbt は `nuxbt_patches.py` が内部を差し替えるので版を固定し、更新の PR は自動で merge しません。差し替えが今も効くかを実機で確かめ (テストは、controller の process で動く差し替えの多くを通りません)、`api/src/switch2_controller_api/nuxbt_patches.py` の `_PATCHED_NUXBT_VERSION` を同じ PR で新しい版に変えてから、手で merge します (変えないと import で止まり、CI の verify job が落ちます)。`api/.python-version` の Python の minor は、nuxbt 等の対応を確かめてから手で上げます。`mise.toml` の `[tools]` を手で変えたら、`mise lock` で `mise.lock` を追従させて同じ commit に含めます。
 
 共通ファイルは [dope-corp/template](https://github.com/dope-corp/template) から取り込んでいます。`mise run template-diff` で template の main との差分を表示します。
 
@@ -176,7 +176,7 @@ minor / patch、`uv.lock` の再解決、CI の verify job が使う Debian の 
 
 - **Usage:** `check-runtime`
 
-本番と同じ手順 (deploy/stage.sh と deploy/build-venv.sh) で依存を入れ、API のモジュールを import し、テスト (tests/) を実行する (CI の verify job と同じ)。引数は pytest に渡す。
+本番と同じ手順 (deploy/stage.sh と deploy/build-venv.sh) で依存を入れ、API のモジュールを import し、テスト (api/tests/) を実行する (CI の verify job と同じ)。引数は pytest に渡す。pytest は api/ で動くので、引数のパスは api/ からの相対パスで書く (例: tests/test_settings.py)。
 
 Debian 13 で root として実行する (apt で build 用のパッケージを入れる)。
 
