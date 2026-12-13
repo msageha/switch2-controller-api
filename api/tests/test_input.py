@@ -7,8 +7,10 @@ from hypothesis import given, strategies as st
 
 from tests.support import (
     BONDED_SWITCH,
+    BUTTON_INPUTS,
     PAIRED_SWITCH,
     RETRY_INTERVAL,
+    STICK_INPUTS,
     ApiClient,
     StartApi,
     StartConnectedApi,
@@ -325,28 +327,6 @@ def test_invalid_input_is_not_echoed_in_the_error(connected: ApiClient) -> None:
     assert all("input" not in error for error in response.json()["detail"])
 
 
-# README「入力」の、API のボタン名と、macro に書く同じ入力の名前 (README は同じ順に並べる)
-BUTTON_INPUTS = {
-    "a": "A",
-    "b": "B",
-    "x": "X",
-    "y": "Y",
-    "l": "L",
-    "r": "R",
-    "zl": "ZL",
-    "zr": "ZR",
-    "plus": "PLUS",
-    "minus": "MINUS",
-    "home": "HOME",
-    "capture": "CAPTURE",
-    "l3": "L_STICK_PRESS",
-    "r3": "R_STICK_PRESS",
-    "up": "DPAD_UP",
-    "down": "DPAD_DOWN",
-    "left": "DPAD_LEFT",
-    "right": "DPAD_RIGHT",
-}
-STICK_INPUTS = {"left": "L_STICK", "right": "R_STICK"}
 # 押す・倒す秒数として受け付ける値 (0 より大きく 60 以下) と、受け付けない値
 DURATIONS = st.floats(min_value=0, max_value=60, exclude_min=True)
 INVALID_DURATIONS = st.floats(max_value=0, allow_infinity=False) | st.floats(
@@ -357,7 +337,7 @@ BEYOND_100 = st.integers(min_value=101) | st.integers(max_value=-101)
 
 
 @given(
-    buttons=st.lists(st.sampled_from(list(BUTTON_INPUTS)), min_size=1, unique=True),
+    buttons=st.lists(st.sampled_from(list(BUTTON_INPUTS)), min_size=1),
     duration=DURATIONS,
 )
 def test_press_holds_any_buttons_for_any_duration_up_to_60_seconds(
@@ -375,7 +355,7 @@ def test_press_holds_any_buttons_for_any_duration_up_to_60_seconds(
 
 
 @given(
-    buttons=st.lists(st.sampled_from(list(BUTTON_INPUTS)), min_size=1, unique=True),
+    buttons=st.lists(st.sampled_from(list(BUTTON_INPUTS)), min_size=1),
     duration=INVALID_DURATIONS,
 )
 def test_press_for_a_duration_out_of_range_returns_422(

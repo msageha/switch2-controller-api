@@ -132,9 +132,10 @@ def test_body_over_one_mebibyte_is_rejected_without_effect(
     assert switches.created == []
 
 
-# ALLOWED_HOSTS に書けるホスト名。最後の label に英字を含め、IP アドレスにならないようにする
+# ALLOWED_HOSTS に書けるホスト名。最後の label を英字で始め、IP アドレスにならないようにする
 HOST_NAMES = st.from_regex(
-    r"([a-z0-9]{1,8}\.){0,3}[a-z][a-z0-9]{0,8}", fullmatch=True
+    r"([a-z0-9]([a-z0-9-]{0,6}[a-z0-9])?\.){0,3}[a-z]([a-z0-9-]{0,7}[a-z0-9])?",
+    fullmatch=True,
 ).filter(lambda name: name != "localhost")
 IP_ADDRESSES = st.ip_addresses(v=4).map(str) | st.ip_addresses(v=6).map(
     lambda address: f"[{address}]"
@@ -165,16 +166,18 @@ def _with_or_without_trailing_dot(name: str) -> st.SearchStrategy[str]:
     return st.sampled_from([name, f"{name}."])
 
 
-@given(data=st.data(), allowed=HOST_NAMES)
+@given(data=st.data(), allowed=st.frozensets(HOST_NAMES, min_size=1, max_size=3))
 def test_request_with_any_ip_address_localhost_or_allowed_name_is_served(
-    *, start_fresh_api: StartFreshApi, data: st.DataObject, allowed: str
+    *, start_fresh_api: StartFreshApi, data: st.DataObject, allowed: frozenset[str]
 ) -> None:
     name = data.draw(
         IP_ADDRESSES
-        | st.sampled_from(["localhost", allowed]).flatmap(_with_or_without_trailing_dot)
+        | st.sampled_from(["localhost", *sorted(allowed)]).flatmap(
+            _with_or_without_trailing_dot
+        )
     )
     host = data.draw(_host_header(host=name))
-    with start_fresh_api(allowed_hosts=frozenset({allowed})) as (client, _):
+    with start_fresh_api(allowed_hosts=allowed) as (client, _):
         response = client.get("/api/health", headers={"Host": host})
     assert response.status_code == 200
 

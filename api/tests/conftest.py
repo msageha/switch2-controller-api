@@ -39,10 +39,11 @@ from tests.support import (
     wait_until,
 )
 
-# property-based のテストは入力ごとに API の thread と event loop を起動し、その時間は CI の負荷で大きく揺れるので、1 つの入力に
-# かかった時間では失敗させない。失敗した入力は、出力された blob を @reproduce_failure に渡して再現する
-hypothesis.settings.register_profile("api", deadline=None, print_blob=True)
-hypothesis.settings.load_profile("api")
+# property-based のテストは入力ごとに API の thread と event loop を起動し、その時間は負荷で大きく揺れるので、1 つの入力に
+# かかった時間では失敗させない。失敗した入力は、出力された blob を @reproduce_failure に渡して再現する。
+# CI では Hypothesis が組み込みの ci profile (同じ設定に加え、入力の生成を固定し、失敗を database に残さない) を使うので、
+# 手元で使う default profile だけを置き換える。CI で生成を固定しないと、変更と無関係に失敗することがある
+hypothesis.settings.register_profile("default", deadline=None, print_blob=True)
 
 
 @pytest.fixture(autouse=True)

@@ -47,6 +47,28 @@ OTHER_SWITCH = "11:22:33:44:55:66"
 BONDED_SWITCH = "77:88:99:AA:BB:CC"
 # テストの API が使う RETRY_INTERVAL (設定の既定値)
 RETRY_INTERVAL = 60
+# README「入力」の、API のボタン・スティックの名前と、macro に書く同じ入力の名前 (README は同じ順に並べる)
+BUTTON_INPUTS = {
+    "a": "A",
+    "b": "B",
+    "x": "X",
+    "y": "Y",
+    "l": "L",
+    "r": "R",
+    "zl": "ZL",
+    "zr": "ZR",
+    "plus": "PLUS",
+    "minus": "MINUS",
+    "home": "HOME",
+    "capture": "CAPTURE",
+    "l3": "L_STICK_PRESS",
+    "r3": "R_STICK_PRESS",
+    "up": "DPAD_UP",
+    "down": "DPAD_DOWN",
+    "left": "DPAD_LEFT",
+    "right": "DPAD_RIGHT",
+}
+STICK_INPUTS = {"left": "L_STICK", "right": "R_STICK"}
 # systemd が通知を受け取る socket の、tmp_path の下の名前
 NOTIFY_SOCKET_NAME = "notify"
 # D-Bus の呼び出しの既定の timeout (dbus-python)

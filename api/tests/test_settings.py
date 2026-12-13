@@ -90,7 +90,7 @@ def test_bluetooth_address_in_either_case_is_accepted(address: str) -> None:
 
 @st.composite
 def _malformed_addresses(draw: st.DrawFn) -> str:
-    """16 進 2 桁を : で区切って 6 つ並べた形でない address。数が違う・16 進でない文字を含む・区切りが : でない。"""
+    """16 進 2 桁を : で区切って 6 つ並べた形でない address。数が違う・2 桁でない・16 進でない文字を含む・区切りが : でない。"""
     octets = draw(st.lists(OCTET, min_size=1, max_size=8))
     separator = ":"
     if len(octets) == 6:
@@ -99,6 +99,7 @@ def _malformed_addresses(draw: st.DrawFn) -> str:
                 at = draw(st.integers(0, 5))
                 octets[at] = draw(
                     st.from_regex(r"[0-9A-Fa-f]?[g-zG-Z][0-9A-Fa-f]?", fullmatch=True)
+                    | st.from_regex(r"[0-9A-Fa-f]|[0-9A-Fa-f]{3}", fullmatch=True)
                 )
             case _:
                 separator = draw(st.sampled_from(["-", ".", " ", ""]))
@@ -117,7 +118,7 @@ HOST_NAME = st.from_regex(
     r"[a-z0-9]([a-z0-9-]{0,8}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,8}[a-z0-9])?){0,3}",
     fullmatch=True,
 )
-SPACES = st.text(" ", max_size=2)
+SPACES = st.text(" \t", max_size=2)
 
 
 @st.composite

@@ -11,7 +11,14 @@ from dataclasses import dataclass, replace
 import pytest
 from hypothesis import event, given, strategies as st
 
-from tests.support import ApiClient, StartConnectedApi, Switches, executed_steps
+from tests.support import (
+    BUTTON_INPUTS,
+    STICK_INPUTS,
+    ApiClient,
+    StartConnectedApi,
+    Switches,
+    executed_steps,
+)
 
 A = frozenset({"A"})
 RELEASED = frozenset()
@@ -149,28 +156,8 @@ def test_macro_without_steps_or_over_the_limits_returns_422(
     assert connected.post("/api/macro", json={"macro": macro}).status_code == 422
 
 
-# README「入力」の、macro に書く入力の名前
-BUTTONS = (
-    "A",
-    "B",
-    "X",
-    "Y",
-    "L",
-    "R",
-    "ZL",
-    "ZR",
-    "PLUS",
-    "MINUS",
-    "HOME",
-    "CAPTURE",
-    "L_STICK_PRESS",
-    "R_STICK_PRESS",
-    "DPAD_UP",
-    "DPAD_DOWN",
-    "DPAD_LEFT",
-    "DPAD_RIGHT",
-)
-STICKS = ("L_STICK", "R_STICK")
+BUTTONS = tuple(BUTTON_INPUTS.values())
+STICKS = tuple(STICK_INPUTS.values())
 MAX_STEPS = 10_000
 MAX_NESTING = 16
 HOLD_EDGE_SECONDS = 0.05
@@ -382,7 +369,7 @@ def test_any_well_formed_macro_runs_the_inputs_it_expands_to(
     steps = _count_steps(nodes)
     expected = _expand(nodes, held={}) if steps <= MAX_STEPS else []
     if expected and expected[-1][0]:
-        expected.append((frozenset(), RELEASE_SECONDS))
+        expected.append((RELEASED, RELEASE_SECONDS))
     with start_connected_api() as (client, switches):
         response = client.post("/api/macro", json={"macro": source})
         if steps == 0:
@@ -456,7 +443,8 @@ def _invalid_seconds() -> st.SearchStrategy[str]:
         st.integers(0, 60), st.from_regex(r"[0-9]{4,6}", fullmatch=True)
     ).map(lambda parts: f"{parts[0]}.{parts[1]}s")
     without_unit = _seconds().map(lambda seconds: seconds.removesuffix("s"))
-    return over_60 | four_or_more_places | without_unit
+    negative = _seconds().map(lambda seconds: f"-{seconds}")
+    return over_60 | four_or_more_places | without_unit | negative
 
 
 @st.composite
