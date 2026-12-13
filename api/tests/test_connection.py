@@ -4,7 +4,8 @@ import time
 from pathlib import Path
 
 import pytest
-from support import (
+
+from tests.support import (
     ADAPTER_ADDRESS,
     BONDED_SWITCH,
     OTHER_SWITCH,
@@ -26,7 +27,7 @@ HANDSHAKE_TIMED_OUT = (
 
 
 def test_api_without_a_target_does_not_connect_until_paired(
-    api: StartApi, switches: Switches
+    *, api: StartApi, switches: Switches
 ) -> None:
     with api() as client:
         pass_one_check()
@@ -38,7 +39,7 @@ def test_api_without_a_target_does_not_connect_until_paired(
 
 
 def test_pairing_makes_the_connected_switch_the_target(
-    api: StartApi, switches: Switches
+    *, api: StartApi, switches: Switches
 ) -> None:
     with api() as client:
         response = client.post("/api/pair")
@@ -54,7 +55,7 @@ def test_pairing_makes_the_connected_switch_the_target(
 
 
 def test_pairing_the_current_target_again_returns_to_reconnect(
-    api: StartApi, switches: Switches
+    *, api: StartApi, switches: Switches
 ) -> None:
     with api(switch_address=PAIRED_SWITCH) as client:
         wait_until(lambda: switches.created == [None])
@@ -67,7 +68,7 @@ def test_pairing_the_current_target_again_returns_to_reconnect(
 
 
 def test_pairing_reports_why_the_controller_failed_while_being_created(
-    api: StartApi, switches: Switches
+    *, api: StartApi, switches: Switches
 ) -> None:
     error = "RuntimeError: cannot create a Bluetooth socket <- OSError: [Errno 97] Address family not supported by protocol"
     with api() as client:
@@ -79,7 +80,7 @@ def test_pairing_reports_why_the_controller_failed_while_being_created(
 
 
 def test_pairing_ends_when_the_controller_process_exits_while_starting(
-    api: StartApi, switches: Switches
+    *, api: StartApi, switches: Switches
 ) -> None:
     with api() as client:
         switches.next_controller_exits_while_initializing()
@@ -93,7 +94,7 @@ def test_pairing_ends_when_the_controller_process_exits_while_starting(
 
 
 def test_pairing_fails_and_the_api_exits_when_the_command_manager_exits(
-    api: StartApi, switches: Switches, exits: list[int]
+    *, api: StartApi, switches: Switches, exits: list[int]
 ) -> None:
     with api() as client:
         switches.command_manager_exits_before_creating()
@@ -104,7 +105,7 @@ def test_pairing_fails_and_the_api_exits_when_the_command_manager_exits(
 
 
 def test_requests_while_bluetoothd_does_not_answer_end_within_seconds(
-    api: StartApi, switches: Switches
+    *, api: StartApi, switches: Switches
 ) -> None:
     with api() as client:
         switches.bluetoothd_hangs = True
@@ -119,7 +120,7 @@ def test_requests_while_bluetoothd_does_not_answer_end_within_seconds(
 
 
 def test_pairing_keeps_the_previous_target_until_a_switch_connects(
-    api: StartApi, switches: Switches
+    *, api: StartApi, switches: Switches
 ) -> None:
     with api(switch_address=PAIRED_SWITCH) as client:
         wait_until(lambda: switches.created == [None])
@@ -130,7 +131,7 @@ def test_pairing_keeps_the_previous_target_until_a_switch_connects(
 
 
 def test_pairing_listener_that_stops_is_created_again(
-    api: StartApi, switches: Switches
+    *, api: StartApi, switches: Switches
 ) -> None:
     with api() as client:
         client.post("/api/pair")
@@ -146,7 +147,7 @@ def test_pairing_listener_that_stops_is_created_again(
 
 
 def test_pairing_listener_is_kept_while_waiting(
-    api: StartApi, switches: Switches
+    *, api: StartApi, switches: Switches
 ) -> None:
     with api() as client:
         client.post("/api/pair")
@@ -161,7 +162,7 @@ def test_pairing_listener_is_kept_while_waiting(
     ids=["no adapter", "bluetoothd is not running"],
 )
 def test_pairing_without_bluetooth_returns_503_and_is_tried_again(
-    api: StartApi, switches: Switches, unavailable: str
+    *, api: StartApi, switches: Switches, unavailable: str
 ) -> None:
     setattr(switches, unavailable, False)
     with api() as client:
@@ -188,7 +189,7 @@ def test_reconnect_with_an_invalid_address_returns_422(api: StartApi) -> None:
 
 
 def test_reconnect_to_a_switch_without_link_key_waits_for_it_to_connect(
-    api: StartApi, switches: Switches
+    *, api: StartApi, switches: Switches
 ) -> None:
     with api() as client:
         response = client.post("/api/reconnect", json={"switch_address": PAIRED_SWITCH})
@@ -199,7 +200,7 @@ def test_reconnect_to_a_switch_without_link_key_waits_for_it_to_connect(
 
 
 def test_reconnect_to_a_bonded_switch_connects_to_it(
-    api: StartApi, switches: Switches
+    *, api: StartApi, switches: Switches
 ) -> None:
     switches.devices[BONDED_SWITCH] = BONDED
     with api() as client:
@@ -209,7 +210,7 @@ def test_reconnect_to_a_bonded_switch_connects_to_it(
 
 
 def test_reconnect_returns_when_the_switch_connects_before_reconnecting_is_seen(
-    api: StartApi, switches: Switches
+    *, api: StartApi, switches: Switches
 ) -> None:
     switches.devices[BONDED_SWITCH] = BONDED
     with api() as client:
@@ -220,7 +221,7 @@ def test_reconnect_returns_when_the_switch_connects_before_reconnecting_is_seen(
 
 
 def test_reconnect_while_connected_to_a_switch_without_link_key_returns_409(
-    connected: ApiClient, switches: Switches
+    *, connected: ApiClient, switches: Switches
 ) -> None:
     response = connected.post("/api/reconnect")
     assert response.status_code == 409
@@ -229,7 +230,7 @@ def test_reconnect_while_connected_to_a_switch_without_link_key_returns_409(
 
 
 def test_reconnect_while_connected_to_a_bonded_switch_connects_again(
-    api: StartApi, switches: Switches
+    *, api: StartApi, switches: Switches
 ) -> None:
     switches.devices[BONDED_SWITCH] = BONDED
     with api() as client:
@@ -242,7 +243,7 @@ def test_reconnect_while_connected_to_a_bonded_switch_connects_again(
 
 
 def test_reconnect_when_bluetoothd_does_not_answer_returns_503_and_keeps_the_target(
-    api: StartApi, switches: Switches
+    *, api: StartApi, switches: Switches
 ) -> None:
     with api(switch_address=PAIRED_SWITCH) as client:
         wait_until(lambda: switches.created == [None])
@@ -254,7 +255,7 @@ def test_reconnect_when_bluetoothd_does_not_answer_returns_503_and_keeps_the_tar
 
 
 def test_reconnect_that_cannot_create_the_controller_returns_503_and_keeps_trying_the_new_target(
-    api: StartApi, switches: Switches
+    *, api: StartApi, switches: Switches
 ) -> None:
     with api() as client:
         client.post("/api/disconnect")
@@ -270,7 +271,7 @@ def test_reconnect_that_cannot_create_the_controller_returns_503_and_keeps_tryin
 
 
 def test_listener_for_a_switch_without_link_key_is_kept_while_waiting(
-    api: StartApi, switches: Switches
+    *, api: StartApi, switches: Switches
 ) -> None:
     with api(switch_address=PAIRED_SWITCH):
         wait_until(lambda: switches.created == [None])
@@ -280,7 +281,7 @@ def test_listener_for_a_switch_without_link_key_is_kept_while_waiting(
 
 
 def test_listener_for_a_switch_without_link_key_that_stops_is_created_again(
-    api: StartApi, switches: Switches
+    *, api: StartApi, switches: Switches
 ) -> None:
     with api(switch_address=PAIRED_SWITCH) as client:
         wait_until(lambda: switches.created == [None])
@@ -293,7 +294,7 @@ def test_listener_for_a_switch_without_link_key_that_stops_is_created_again(
 
 
 def test_controller_process_killed_by_a_signal_is_crashed_and_created_again(
-    connected: ApiClient, switches: Switches
+    *, connected: ApiClient, switches: Switches
 ) -> None:
     switches.kill_controller_process()
     body = status(connected)
@@ -304,7 +305,7 @@ def test_controller_process_killed_by_a_signal_is_crashed_and_created_again(
 
 
 def test_bonded_switch_that_does_not_answer_is_reconnected_to_again(
-    api: StartApi, switches: Switches
+    *, api: StartApi, switches: Switches
 ) -> None:
     switches.devices[BONDED_SWITCH] = BONDED
     with api(switch_address=BONDED_SWITCH):
@@ -317,7 +318,7 @@ def test_bonded_switch_that_does_not_answer_is_reconnected_to_again(
 
 
 def test_reconnecting_to_a_bonded_switch_that_does_not_finish_is_started_again(
-    api: StartApi, switches: Switches
+    *, api: StartApi, switches: Switches
 ) -> None:
     switches.devices[BONDED_SWITCH] = BONDED
     with api(switch_address=BONDED_SWITCH):
@@ -332,7 +333,7 @@ def test_reconnecting_to_a_bonded_switch_that_does_not_finish_is_started_again(
 
 
 def test_disconnect_stops_connecting_but_keeps_the_target(
-    connected: ApiClient, switches: Switches
+    *, connected: ApiClient, switches: Switches
 ) -> None:
     response = connected.post("/api/disconnect")
     assert response.status_code == 200
@@ -346,7 +347,7 @@ def test_disconnect_stops_connecting_but_keeps_the_target(
 
 
 def test_reconnect_after_disconnect_uses_the_kept_target(
-    connected: ApiClient, switches: Switches
+    *, connected: ApiClient, switches: Switches
 ) -> None:
     connected.post("/api/disconnect")
     response = connected.post("/api/reconnect")
@@ -357,7 +358,7 @@ def test_reconnect_after_disconnect_uses_the_kept_target(
 
 
 def test_a_different_switch_connecting_while_waiting_gets_no_input_and_is_disconnected(
-    api: StartApi, switches: Switches
+    *, api: StartApi, switches: Switches
 ) -> None:
     with api(switch_address=PAIRED_SWITCH) as client:
         wait_until(lambda: switches.created == [None])
@@ -372,7 +373,7 @@ def test_a_different_switch_connecting_while_waiting_gets_no_input_and_is_discon
 
 
 def test_target_is_remembered_after_the_api_restarts(
-    api: StartApi, switches: Switches
+    *, api: StartApi, switches: Switches
 ) -> None:
     with api() as client:
         client.post("/api/pair")
@@ -387,7 +388,7 @@ def test_target_is_remembered_after_the_api_restarts(
 
 
 def test_pairing_stops_with_the_previous_target_when_the_api_restarts(
-    api: StartApi, switches: Switches
+    *, api: StartApi, switches: Switches
 ) -> None:
     with api(switch_address=PAIRED_SWITCH) as client:
         wait_until(lambda: switches.created == [None])
@@ -403,7 +404,7 @@ def test_pairing_stops_with_the_previous_target_when_the_api_restarts(
 
 
 def test_target_is_forgotten_when_the_saved_file_is_removed(
-    api: StartApi, switches: Switches, state_directory: Path
+    *, api: StartApi, switches: Switches, state_directory: Path
 ) -> None:
     with api() as client:
         client.post("/api/pair")
@@ -418,7 +419,7 @@ def test_target_is_forgotten_when_the_saved_file_is_removed(
 
 
 def test_switch_that_connects_right_before_the_api_stops_is_remembered(
-    api: StartApi, switches: Switches
+    *, api: StartApi, switches: Switches
 ) -> None:
     with api() as client:
         client.post("/api/pair")
@@ -430,7 +431,7 @@ def test_switch_that_connects_right_before_the_api_stops_is_remembered(
 
 
 def test_disconnect_is_remembered_after_the_api_restarts(
-    api: StartApi, switches: Switches
+    *, api: StartApi, switches: Switches
 ) -> None:
     with api() as client:
         client.post("/api/pair")
@@ -447,7 +448,7 @@ def test_disconnect_is_remembered_after_the_api_restarts(
 
 
 def test_disconnect_that_could_not_be_saved_is_saved_once_the_directory_is_back(
-    api: StartApi, switches: Switches, state_directory: Path, tmp_path: Path
+    *, api: StartApi, switches: Switches, state_directory: Path, tmp_path: Path
 ) -> None:
     with api() as client:
         client.post("/api/pair")
@@ -465,7 +466,7 @@ def test_disconnect_that_could_not_be_saved_is_saved_once_the_directory_is_back(
 
 
 def test_disconnect_right_after_a_switch_connects_keeps_that_switch_as_the_target(
-    api: StartApi, switches: Switches
+    *, api: StartApi, switches: Switches
 ) -> None:
     with api() as client:
         client.post("/api/pair")
@@ -475,7 +476,7 @@ def test_disconnect_right_after_a_switch_connects_keeps_that_switch_as_the_targe
 
 
 def test_target_from_the_setting_is_remembered_after_the_setting_is_removed(
-    api: StartApi, switches: Switches
+    *, api: StartApi, switches: Switches
 ) -> None:
     with api(switch_address=PAIRED_SWITCH):
         pass
@@ -485,7 +486,7 @@ def test_target_from_the_setting_is_remembered_after_the_setting_is_removed(
 
 
 def test_remembered_target_takes_precedence_over_the_switch_address_setting(
-    api: StartApi, switches: Switches
+    *, api: StartApi, switches: Switches
 ) -> None:
     with api() as client:
         client.post("/api/pair")
@@ -497,7 +498,7 @@ def test_remembered_target_takes_precedence_over_the_switch_address_setting(
 
 
 def test_api_does_not_start_when_the_remembered_target_is_unreadable(
-    api: StartApi, switches: Switches, state_directory: Path
+    *, api: StartApi, switches: Switches, state_directory: Path
 ) -> None:
     with api() as client:
         client.post("/api/pair")
@@ -510,7 +511,7 @@ def test_api_does_not_start_when_the_remembered_target_is_unreadable(
 
 
 def test_status_reports_what_bluez_knows_about_the_target(
-    api: StartApi, switches: Switches
+    *, api: StartApi, switches: Switches
 ) -> None:
     switches.devices[BONDED_SWITCH] = {
         "Paired": True,
@@ -530,7 +531,9 @@ def test_status_reports_what_bluez_knows_about_the_target(
     }
 
 
-def test_error_stays_until_a_switch_connects(api: StartApi, switches: Switches) -> None:
+def test_error_stays_until_a_switch_connects(
+    *, api: StartApi, switches: Switches
+) -> None:
     with api() as client:
         client.post("/api/pair")
         switches.crash(HANDSHAKE_TIMED_OUT)
@@ -542,7 +545,7 @@ def test_error_stays_until_a_switch_connects(api: StartApi, switches: Switches) 
 
 
 def test_player_is_null_once_the_switch_is_not_connected(
-    connected: ApiClient, switches: Switches
+    *, connected: ApiClient, switches: Switches
 ) -> None:
     switches.crash(HANDSHAKE_TIMED_OUT)
     assert status(connected)["player"] is None
@@ -562,7 +565,7 @@ def test_switch_address_is_in_upper_case(api: StartApi) -> None:
 
 
 def test_status_without_bluetoothd_has_no_bluetooth_state(
-    api: StartApi, switches: Switches
+    *, api: StartApi, switches: Switches
 ) -> None:
     switches.bluetoothd_available = False
     with api() as client:

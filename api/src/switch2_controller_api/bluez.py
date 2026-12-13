@@ -2,7 +2,7 @@
 
 import logging
 from dataclasses import dataclass
-from typing import NamedTuple
+from typing import cast
 
 import dbus
 import dbus.exceptions
@@ -35,20 +35,25 @@ def _objects() -> _Objects:
     try:
         # proxy は作らない。proxy は bluetoothd の名前の持ち主を問い合わせ (bluetoothd が起動し直している間は、その起動を
         # 待つ)、introspection も求めるので、それぞれ D-Bus の既定の timeout まで待ちうる
-        return bus.call_blocking(
-            SERVICE_NAME,
-            "/",
-            "org.freedesktop.DBus.ObjectManager",
-            "GetManagedObjects",
-            "",
-            (),
-            timeout=_CALL_TIMEOUT,
+        return cast(
+            "_Objects",
+            bus.call_blocking(
+                SERVICE_NAME,
+                "/",
+                "org.freedesktop.DBus.ObjectManager",
+                "GetManagedObjects",
+                "",
+                (),
+                timeout=_CALL_TIMEOUT,
+            ),
         )
     finally:
         bus.close()
 
 
-class Adapter(NamedTuple):
+# NamedTuple にすると、index の property が tuple.index と名前がぶつかる
+@dataclass(frozen=True, slots=True, order=True)
+class Adapter:
     """BlueZ のアダプタ。"""
 
     # D-Bus の path (/org/bluez/hciN)
@@ -63,7 +68,8 @@ class Adapter(NamedTuple):
 
 
 def find_adapter() -> Adapter:
-    """API が使うアダプタ。アダプタが複数あれば、path の順で最初のもの。
+    """
+    API が使うアダプタ。アダプタが複数あれば、path の順で最初のもの。
 
     :raises AdapterUnavailableError: bluetoothd に問い合わせられないか、アダプタが無い
     """
@@ -81,7 +87,7 @@ def find_adapter() -> Adapter:
     return min(adapters)
 
 
-def _find_device(objects: _Objects, address: str) -> dict[str, object] | None:
+def _find_device(objects: _Objects, *, address: str) -> dict[str, object] | None:
     for interfaces in objects.values():
         device = interfaces.get(_DEVICE_INTERFACE)
         if device is not None and str(device["Address"]).upper() == address.upper():
@@ -90,19 +96,20 @@ def _find_device(objects: _Objects, address: str) -> dict[str, object] | None:
 
 
 def is_bonded(address: str) -> bool:
-    """``address`` の link key を BlueZ が保存しているか。
+    """
+    ``address`` の link key を BlueZ が保存しているか。
 
     :raises AdapterUnavailableError: bluetoothd に問い合わせられない
     """
     try:
-        device = _find_device(_objects(), address)
+        device = _find_device(_objects(), address=address)
     except dbus.exceptions.DBusException as e:
         raise AdapterUnavailableError(f"cannot read BlueZ devices: {e}") from e
     return device is not None and bool(device.get("Bonded", False))
 
 
 def bluetooth_status(
-    adapter_path: str | None, switch_address: str | None
+    adapter_path: str | None, *, switch_address: str | None
 ) -> BluetoothStatus | None:
     """アダプタと ``switch_address`` の Switch の状態。bluetoothd に問い合わせられなければ None。"""
     try:
@@ -120,7 +127,7 @@ def bluetooth_status(
     connected: bool | None = None
     if switch_address is not None:
         # BlueZ は link key の無い device を切断の後に消すので、見つからなければ 3 つとも false にする
-        device = _find_device(objects, switch_address) or {}
+        device = _find_device(objects, address=switch_address) or {}
         paired = bool(device.get("Paired", False))
         bonded = bool(device.get("Bonded", False))
         connected = bool(device.get("Connected", False))

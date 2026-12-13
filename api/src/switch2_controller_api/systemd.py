@@ -5,11 +5,12 @@ import socket
 
 
 def notify(state: str) -> None:
-    """systemd が通知の socket を渡していれば ``state`` を送る。systemd の外で動かしているときは何もしない。
+    """
+    systemd が通知の socket を渡していれば ``state`` を送る。systemd の外で動かしているときは何もしない。
 
     :raises OSError: 通知の socket に送れない
     """
-    address = os.environ.get("NOTIFY_SOCKET")
+    address = os.environ.get("NOTIFY_SOCKET", "")
     if not address:
         return
     if address.startswith("@"):

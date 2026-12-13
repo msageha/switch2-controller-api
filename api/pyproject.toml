@@ -16,8 +16,11 @@ dependencies = [
 ]
 
 [dependency-groups]
+# 下限は [tool.ruff]・[tool.ty]・[tool.importlinter] の設定が使う規則と設定キーを持つ版。
 dev = [
+  "import-linter>=2.17",
   "ruff>=0.17",
+  "ty>=1.2",
 ]
 # 以下の 2 つはリポジトリ直下の deploy/stage.sh が uv.lock から版と hash 付きで書き出し、本番の venv を作る deploy/build-venv.sh が使う。
 # venv の pip を上げる。--build-constraint の hash で build 依存を検査できるのは 26.1 以降
@@ -48,27 +51,61 @@ requires = ["uv_build>=0.13.0,<0.14.0"]
 build-backend = "uv_build"
 
 [tool.ruff.lint]
+# 例外メッセージは raise する箇所で値を埋め込んで組み立て、HTTP の detail やログにそのまま出す。
+# そのため、メッセージを例外クラスへ移させる TRY003 と、raise の前に中間変数を挟ませる EM は採らない。
 select = [
   "A",
   "ANN",
   "ARG",
+  "ASYNC",
   "B",
   "BLE",
   "C4",
+  "C90",
+  # 複数行の docstring は、開く """ と閉じる """ をそれぞれ独立した行に置く。D のほかの規則 (docstring の有無など) は採らない。
+  "D209",
+  "D213",
+  "DTZ",
   "E",
+  "ERA",
+  "EXE",
   "F",
   "FAST",
   "FBT",
+  "FIX",
+  "FLY",
+  "FURB",
+  "G",
   "I",
+  "ICN",
+  "INP",
+  "INT",
+  "ISC",
+  "LOG",
   "N",
+  "PERF",
+  "PGH",
+  "PIE",
   "PL",
+  "PT",
+  "PTH",
+  "PYI",
+  "Q",
   "RET",
+  "RSE",
   "RUF",
   "S",
   "SIM",
+  "SLF",
+  "SLOT",
+  "T10",
+  "T20",
+  "TD",
+  "TID",
   "TRY",
   "UP",
   "W",
+  "YTT",
 ]
 ignore = [
   # 折り返せない日本語の説明文があるので、行長は formatter の整形だけに任せる。
@@ -79,9 +116,88 @@ ignore = [
 [tool.ruff.lint.per-file-ignores]
 # pytest は assert で確かめ、期待する値はテストに直に書く。fixture は、効果 (偽物への差し替え) だけが要る fixture も引数で要求する
 "tests/**" = ["ARG001", "PLR2004", "S101"]
+# nuxbt の内部 (private な class・method・属性) を差し替えるモジュール
+"src/switch2_controller_api/nuxbt_patches.py" = ["SLF001"]
+
+[tool.ruff.lint.pylint]
+# 2 引数以上の関数を keyword-only で書かせる。
+# `def f(a, *, b)` の形は検出しない。外部の呼び出し規約に合わせる関数は noqa で除く。
+max-positional-args = 1
 
 [tool.ruff.lint.isort]
 combine-as-imports = true
+
+[tool.ruff.lint.flake8-tidy-imports]
+ban-relative-imports = "all"
+
+[tool.ruff.lint.flake8-tidy-imports.banned-api]
+# import-linter は直接 import されていない starlette を protected 契約に指定できないので、ruff で止める
+"starlette".msg = "import the HTTP types from fastapi; only main and api may use the HTTP framework"
+
+[tool.importlinter]
+root_packages = ["switch2_controller_api"]
+# 外部パッケージ (fastapi・pydantic_settings・nuxbt・dbus・gi) の直接の import も、protected 契約で検査する。
+include_external_packages = true
+
+[[tool.importlinter.contracts]]
+name = "main は api・controller を組み立て、controller は Bluetooth と nuxbt の操作へ、それらは macro・errors へ一方向に依存する"
+type = "layers"
+containers = ["switch2_controller_api"]
+layers = [
+  "main",
+  "api",
+  "controller",
+  "bluez | mgmt | nuxbt_patches | settings | systemd",
+  "errors | macro",
+]
+exhaustive = true
+
+[[tool.importlinter.contracts]]
+name = "HTTP の framework を直接 import するのは main と api だけ"
+type = "protected"
+protected_modules = ["fastapi"]
+allowed_importers = ["switch2_controller_api.main", "switch2_controller_api.api"]
+
+[[tool.importlinter.contracts]]
+name = "環境変数から設定を読む pydantic_settings を直接 import するのは settings だけ"
+type = "protected"
+protected_modules = ["pydantic_settings"]
+allowed_importers = ["switch2_controller_api.settings"]
+
+[[tool.importlinter.contracts]]
+name = "nuxbt を直接 import するのは、nuxbt を差し替える nuxbt_patches と、それを使う controller・bluez だけ"
+type = "protected"
+protected_modules = ["nuxbt"]
+allowed_importers = [
+  "switch2_controller_api.bluez",
+  "switch2_controller_api.controller",
+  "switch2_controller_api.nuxbt_patches",
+]
+
+[[tool.importlinter.contracts]]
+name = "D-Bus と GLib を直接 import するのは bluez と nuxbt_patches だけ"
+type = "protected"
+protected_modules = ["dbus", "gi"]
+allowed_importers = [
+  "switch2_controller_api.bluez",
+  "switch2_controller_api.nuxbt_patches",
+]
+
+[tool.ty.environment]
+python-platform = "linux"
+
+[tool.ty.analysis]
+# `# type: ignore` を無視し、抑制は規則名付きの `# ty: ignore[<規則>]` だけにする。
+respect-type-ignore-comments = false
+strict-equality-semantics = true
+strict-generic-narrowing = true
+# dbus-python と PyGObject は D-Bus・GLib の native library が無いと build できないので、mise run lint は入れずに検査する。
+# 本番と CI の verify job の venv には入る。
+allowed-unresolved-imports = ["dbus", "dbus.**", "gi", "gi.**"]
+
+[tool.ty.rules]
+# 既定で無効や warning の規則も含め、全規則を error にする。
+all = "error"
 
 [tool.uv]
 # Renovate の minimumReleaseAge と揃え、公開から 7 日未満の版を解決に使わない (Renovate の lockFileMaintenance にも効く)
@@ -94,8 +210,16 @@ name = "flatt"
 url = "https://pypi.flatt.tech/simple/"
 default = true
 
-[tool.pytest.ini_options]
+# ini_options ではなく [tool.pytest] に書くと、設定値を TOML の型で検証する。
+[tool.pytest]
 testpaths = ["tests"]
+strict = true
+# テストモジュールが import した test_* を、そのモジュールのテストとして重ねて収集しない。
+collect_imported_tests = false
+# 依存の非推奨警告を見落とさない。
+filterwarnings = ["error"]
+# importlib: テストの import のために sys.path を書き換えない。
+addopts = ["-ra", "--tb=short", "--import-mode=importlib"]
 # 待ちが終わらない退行で止まったテストは、全 thread の stack を出して止める (CI の job の timeout まで待たない)
 faulthandler_timeout = 60
 faulthandler_exit_on_timeout = true

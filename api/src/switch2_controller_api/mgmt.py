@@ -1,4 +1,5 @@
-"""Linux kernel の Bluetooth の管理 interface (MGMT) で、ペアリングで決まった link key を受け取って kernel に戻し、Switch との
+"""
+Linux kernel の Bluetooth の管理 interface (MGMT) で、ペアリングで決まった link key を受け取って kernel に戻し、Switch との
 接続を切る。
 
 Switch 2 はペアリングで No Bonding を指定するので、kernel は link key を一時のものとして接続が切れると消し、bluetoothd も
@@ -14,7 +15,7 @@ import struct
 import time
 from collections.abc import Iterator
 from pathlib import Path
-from typing import NamedTuple
+from typing import NamedTuple, cast
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -91,7 +92,8 @@ class LinkKeyEvent(NamedTuple):
 
 
 class LinkKeyEvents:
-    """kernel の link key の変化 (``LinkKeyEvent``) を、起きた順に返す iterator。
+    """
+    kernel の link key の変化 (``LinkKeyEvent``) を、起きた順に返す iterator。
 
     ``close`` の後、iterator は 1 秒以内に終わる。
 
@@ -153,8 +155,9 @@ class LinkKeyEvents:
         self._closed = True
 
 
-def load_link_key(adapter_index: int, address: str, key: LinkKey) -> None:
-    """kernel が持つ ``adapter_index`` のアダプタの link key の一覧を、``address`` の機器の ``key`` だけにする。
+def load_link_key(adapter_index: int, *, address: str, key: LinkKey) -> None:
+    """
+    kernel が持つ ``adapter_index`` のアダプタの link key の一覧を、``address`` の機器の ``key`` だけにする。
 
     kernel は一覧を置き換えるので、ほかの機器の key は bluetoothd が起動し直すまで使えなくなる (アダプタはこの API の専用)。
 
@@ -168,7 +171,10 @@ def load_link_key(adapter_index: int, address: str, key: LinkKey) -> None:
         key.pin_length,
     )
     status = _run_command(
-        adapter_index, _OP_LOAD_LINK_KEYS, parameters, "restore the link key"
+        adapter_index,
+        opcode=_OP_LOAD_LINK_KEYS,
+        parameters=parameters,
+        action="restore the link key",
     )
     if status != _STATUS_SUCCESS:
         raise AdapterUnavailableError(
@@ -176,16 +182,17 @@ def load_link_key(adapter_index: int, address: str, key: LinkKey) -> None:
         )
 
 
-def disconnect(adapter_index: int, address: str) -> None:
-    """``adapter_index`` のアダプタと ``address`` の機器の接続 (ACL) が残っていれば切る。kernel は接続が切れてから応答する。
+def disconnect(adapter_index: int, *, address: str) -> None:
+    """
+    ``adapter_index`` のアダプタと ``address`` の機器の接続 (ACL) が残っていれば切る。kernel は接続が切れてから応答する。
 
     :raises AdapterUnavailableError: MGMT の socket を使えないか、kernel が期限までに切れない
     """
     status = _run_command(
         adapter_index,
-        _OP_DISCONNECT,
-        _ADDRESS_INFO.pack(_address_octets(address), _ADDRESS_TYPE_BR_EDR),
-        f"disconnect {address}",
+        opcode=_OP_DISCONNECT,
+        parameters=_ADDRESS_INFO.pack(_address_octets(address), _ADDRESS_TYPE_BR_EDR),
+        action=f"disconnect {address}",
     )
     # 接続が無いとき (MGMT の仕様は Not Connected、kernel 6.12 は Disconnected を返す) と、電源の入っていないアダプタ
     # (接続が無い) は、切るものが無い
@@ -211,9 +218,10 @@ def _address_text(octets: bytes) -> str:
 
 
 def _run_command(
-    adapter_index: int, opcode: int, parameters: bytes, action: str
+    adapter_index: int, *, opcode: int, parameters: bytes, action: str
 ) -> int:
-    """MGMT の命令を送り、kernel が返した status を返す。
+    """
+    MGMT の命令を送り、kernel が返した status を返す。
 
     :raises AdapterUnavailableError: MGMT の socket を使えないか、kernel が期限までに応答しない。message は ``action`` で始まる
     """
@@ -238,7 +246,7 @@ def _run_command(
                     continue
                 replied, status = _COMMAND_RESULT.unpack_from(packet, _HEADER.size)
                 if replied == opcode:
-                    return status
+                    return cast("int", status)
     except OSError as e:
         raise AdapterUnavailableError(f"cannot {action}: {e}") from e
 
