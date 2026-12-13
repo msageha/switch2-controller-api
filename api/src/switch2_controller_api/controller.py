@@ -42,7 +42,10 @@ from switch2_controller_api.nuxbt_patches import (
     input_for_connection,
     process_exited,
 )
-from switch2_controller_api.settings import BLUETOOTH_ADDRESS_PATTERN
+from switch2_controller_api.settings import (
+    BLUETOOTH_ADDRESS_PATTERN,
+    MIN_RETRY_INTERVAL,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -55,10 +58,6 @@ _RECONNECTING_TIMEOUT = 90.0
 # 切るほか、kernel も controller の process が終わった後に切る (起動し直す前の API の controller を含む) ので、切った時刻は
 # 分からない。こちらから接続するときは毎回、接続が無いことを確かめてからこの秒数を待つ
 _DELAY_AFTER_DISCONNECT = 2.0
-# こちらからの再接続の試行が失敗した直後の、次の試行までの間隔。続けて失敗するたびに倍にし、RETRY_INTERVAL まで延ばす。
-# 試行の成否は時間帯で大きく変わり、続けて試すと通ることがあるので、失敗の直後は早く試し直す。試行の間に開く待ち受けが
-# 本体からの接続を受けられるよう、RETRY_INTERVAL の下限 (settings の retry_interval) より短くしない
-_FIRST_RECONNECT_RETRY_INTERVAL = 10.0
 # 実行を待つ入力がこの秒数分を超えている間は、新しい入力を受け付けない。nuxbt は受け取った入力を上限なく溜めるので、
 # 実行より速く送り続けると、入力が遅れ続け、controller の process の memory が増え続ける。1 つの入力はこの秒数より長くてよい
 MAX_PENDING_INPUT_SECONDS = 60.0
@@ -328,8 +327,10 @@ class Controller:
         self._mode = ConnectionMode.RECONNECT if saved is None else saved.mode
         self._retry_interval = retry_interval
         self._next_retry = 0.0
-        # こちらからの次の再接続の試行が失敗したときに、その次の試行までに待つ秒数
-        self._reconnect_retry_interval = _FIRST_RECONNECT_RETRY_INTERVAL
+        # こちらからの次の再接続の試行が失敗したときに、その次の試行までに待つ秒数。試行の成否は時間帯で大きく変わり、続けて
+        # 試すと通ることがあるので、失敗の直後は作り直す間隔の下限から試し直し、続けて失敗するたびに倍にして retry_interval まで
+        # 延ばす
+        self._reconnect_retry_interval = MIN_RETRY_INTERVAL
         self._error: str | None = None
         # 送った順の、完了を確かめていない入力と、それを送った接続 (controller の index と接続の番号)。
         # controller の process は、切断と作り直しで積んだ入力を捨てる
@@ -405,7 +406,7 @@ class Controller:
             self._mode = ConnectionMode.RECONNECT
             self._save_target()
             # 接続し直すよう頼まれたときは、それまでに失敗が続いていても、失敗の直後から早く試し直す
-            self._reconnect_retry_interval = _FIRST_RECONNECT_RETRY_INTERVAL
+            self._reconnect_retry_interval = MIN_RETRY_INTERVAL
             self._attach(reconnect_address=address if bonded else None)
 
     def disconnect(self) -> None:
@@ -545,11 +546,7 @@ class Controller:
         # 失敗の理由は作り直した後も接続するまで残し、再接続の試行の間隔は接続するまで延ばし続ける
         if state is ConnectionState.CONNECTED:
             self._error = None
-            # 接続の後に切れたら、接続する前の失敗で延ばした間隔を待たずに試し直す。作り直しの間は最初の間隔より詰めない
-            self._next_retry = min(
-                self._next_retry, time.monotonic() + _FIRST_RECONNECT_RETRY_INTERVAL
-            )
-            self._reconnect_retry_interval = _FIRST_RECONNECT_RETRY_INTERVAL
+            self._reconnect_retry_interval = MIN_RETRY_INTERVAL
         elif state is ConnectionState.CRASHED:
             self._error = _crash_reason(details)
         return details, state
@@ -595,9 +592,7 @@ class Controller:
                 reconnect_address=reconnect_address,
             )
             if reconnect_address is not None:
-                retry_interval = min(
-                    self._reconnect_retry_interval, self._retry_interval
-                )
+                retry_interval = self._reconnect_retry_interval
                 self._reconnect_retry_interval = min(
                     retry_interval * 2, self._retry_interval
                 )
@@ -737,9 +732,19 @@ class Controller:
                 logger.info("waiting for a Switch to pair")
                 self._attach(reconnect_address=None)
             return
-        if self._switch_address is None or (
-            state is ConnectionState.RECONNECTING
-            and now - self._observed_since < _RECONNECTING_TIMEOUT
+        # 試行に失敗して待ち受けに移ったばかりなら、本体からの接続を受けられるよう、作り直す間隔の下限が過ぎるまで作り直さない。
+        # 試行に時間がかかると、作ったときから数えた次の試行の時刻を、待ち受けに移る前に過ぎている
+        just_started_listening = (
+            state is ConnectionState.CONNECTING
+            and now - self._observed_since < MIN_RETRY_INTERVAL
+        )
+        if (
+            self._switch_address is None
+            or just_started_listening
+            or (
+                state is ConnectionState.RECONNECTING
+                and now - self._observed_since < _RECONNECTING_TIMEOUT
+            )
         ):
             return
         # bluetoothd に問い合わせられないときも、次に試すのは retry_interval の後にする

@@ -92,12 +92,12 @@ Switch 2 はペアリングで No Bonding を指定するので、kernel はペ�
 
 接続が切れると、nuxbt が同じ Switch へ 2 回まで再接続を試し (`state` は `reconnecting`)、失敗すると待ち受け (`connecting`) に移ります。その後の動きは、再接続の対象の link key を API か BlueZ が持っているか (`/api/status` の `bluetooth.switch_bonded`) で変わります。
 
-- 持っているとき (ペアリングした Switch): controller を作り直し、こちらから再接続を試します。アダプタによっては、こちらからの接続の多くを Switch が直後に切り、通るかどうかが時間帯で大きく変わるので、失敗した直後は 10 秒の間隔で試し直し、続けて失敗するたびに間隔を倍にして `RETRY_INTERVAL` 秒まで延ばします (Switch 2 がスリープしたままなら、数回の後は `RETRY_INTERVAL` 秒ごとになります)。接続したときと `/api/reconnect` を送ったときは、10 秒に戻します。
+- 持っているとき (ペアリングした Switch): controller を作り直し、こちらから再接続を試します。アダプタによっては、こちらからの接続の多くを Switch が直後に切り、通るかどうかが時間帯で大きく変わるので、失敗した直後は 10 秒の間隔で試し直し、続けて失敗するたびに間隔を倍にして `RETRY_INTERVAL` 秒まで延ばします (Switch 2 がスリープしたままなら、数回の後は `RETRY_INTERVAL` 秒ごとになります)。間隔は、Switch に接続したときと `/api/reconnect` を送ったときに 10 秒から数え直します。
 - 持っていないとき (ペアリングの前に `SWITCH_ADDRESS` や `/api/reconnect` で対象を決めた等): こちらからは接続せず、待ち受けを続けて本体からの再接続・再ペアリングを待ちます。こちらから接続しても認証できないためです。本体から接続してこなければ、「持ちかた/順番を変える」を開いて再ペアリングし、ペアリングの手順 3 と同じく `a` を 1 回押して画面を閉じます。
 
 controller の process が落ちると `state` は `crashed` になり、理由を `error` に残します。例外で終わったときは、例外の型と message を `error` に、traceback を journal に残します。`mode` が `pairing` か、再接続の対象があれば、`RETRY_INTERVAL` 秒以内に controller を作り直します。
 
-Switch 2 がスリープ中は再接続できません。Switch 2 のスリープは、この API が模す Switch 1 世代の Pro Controller では解除できないので、本体の電源ボタンか Joy-Con 2・Switch 2 の Pro Controller で解除します。こちらから再接続するときは、「持ちかた/順番を変える」の画面を閉じておきます。
+Switch 2 がスリープ中は再接続できません。Switch 2 のスリープは、この API が模す Switch 1 世代の Pro Controller では解除できないので、本体の電源ボタンか Joy-Con 2・Switch 2 の Pro Controller で解除します。スリープが長いと再接続の試行の間隔は `RETRY_INTERVAL` 秒まで延びているので、解除した後に早くつなぐときは `/api/reconnect` を送ります。こちらから再接続するときは、「持ちかた/順番を変える」の画面を閉じておきます。
 
 再ペアリングでも繋がらない (本体が以前の key で接続を繰り返し、`state` が `connecting` のまま) ときは、次の順に試します。
 

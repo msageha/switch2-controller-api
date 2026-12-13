@@ -7,6 +7,9 @@ from pydantic import Field, StringConstraints, field_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 BLUETOOTH_ADDRESS_PATTERN = r"^[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5}$"
+# controller を作り直す間隔の下限。短いと、controller の作り直し (process の fork と BlueZ の設定) が続き、link key のある
+# Switch の待ち受けが開いている時間も短くなって本体からの接続と handshake (通常は数秒) を作り直しで切りやすくなる
+MIN_RETRY_INTERVAL = 10.0
 
 
 class Settings(BaseSettings):
@@ -23,14 +26,12 @@ class Settings(BaseSettings):
     )
     retry_interval: float = Field(
         default=60.0,
-        # 短いと、controller の作り直し (process の fork と BlueZ の設定) が続き、link key のある Switch の待ち受けが開いている
-        # 時間も短くなって本体からの接続と handshake (通常は数秒) を作り直しで切りやすくなる
-        ge=10,
+        ge=MIN_RETRY_INTERVAL,
         allow_inf_nan=False,
         description=(
-            "Switch に接続できないときに controller を作り直す間隔 (秒、10 以上)。"
-            "link key のある Switch へはこちらから再接続し (失敗した直後は 10 秒の間隔から始め、続けて失敗するたびに倍にして"
-            "この値まで延ばす)、無い Switch には待ち受けを作り直す (待ち受けている間は作り直さない)"
+            f"Switch に接続できないときに controller を作り直す間隔 (秒、{MIN_RETRY_INTERVAL:.0f} 以上)。"
+            f"link key のある Switch へはこちらから再接続し (失敗した直後は {MIN_RETRY_INTERVAL:.0f} 秒の間隔から始め、続けて"
+            "失敗するたびに倍にしてこの値まで延ばす)、無い Switch には待ち受けを作り直す (待ち受けている間は作り直さない)"
         ),
     )
     state_directory: Path | None = Field(
