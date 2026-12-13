@@ -37,6 +37,21 @@
 !/api/tests/**
 !/deploy/
 !/deploy/**
+# web UI のビルド結果は deploy/stage.sh が送る一式に置く。
+/api/src/switch2_controller_api/static/*
+!/api/src/switch2_controller_api/static/.gitkeep
+# node_modules・dist・.astro は install と build で作るので追跡しない。
+!/web/
+!/web/package.json
+!/web/pnpm-lock.yaml
+!/web/pnpm-workspace.yaml
+!/web/astro.config.mjs
+!/web/tsconfig.json
+!/web/biome.jsonc
+!/web/public/
+!/web/public/*.svg
+!/web/src/
+!/web/src/**
 
 # 後に書いた行が優先されるので、許可の行はこの節より上に足す。許可したディレクトリの下でも追跡しない。
 # API の設定は接続先の /etc/switch2-controller-api.env で渡し、.env は使わない

@@ -1,4 +1,4 @@
-"""FastAPI アプリ。Controller の起動と停止と、ブラウザ経由の要求と大きな body の拒否と、例外から HTTP の応答への変換を行う。"""
+"""FastAPI アプリ。Controller の起動と停止、web UI の配信、ブラウザ経由の要求と大きな body の拒否、例外から HTTP の応答への変換を行う。"""
 
 import ipaddress
 import logging
@@ -10,7 +10,7 @@ from urllib.parse import urlsplit
 from fastapi import FastAPI, Request, Response
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, RedirectResponse
 
 from switch2_controller_api import systemd
 from switch2_controller_api.api import router
@@ -22,6 +22,7 @@ from switch2_controller_api.errors import (
     NotConnectedError,
 )
 from switch2_controller_api.settings import settings
+from switch2_controller_api.web import WebFiles
 
 # uvicorn は自分の logger しか設定しないので、この API と nuxbt のログを出すために root に handler を置く。
 logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
@@ -62,6 +63,12 @@ app = FastAPI(
     telemetry={"tracing": False, "metrics": False, "logs": False},
 )
 app.include_router(router)
+app.mount("/static", WebFiles())
+
+
+@app.get("/", include_in_schema=False)
+async def index() -> RedirectResponse:
+    return RedirectResponse("/static/")
 
 
 @app.middleware("http")

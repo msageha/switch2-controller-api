@@ -101,6 +101,20 @@ repos:
         files: ^(api/.*\.pyi?|api/pyproject\.toml|api/uv\.lock|api/\.python-version|mise\.toml|mise\.lock)$
         pass_filenames: false
         include_deleted: true
+      # 整形は commit するファイルだけに行う (mise run format-web は web/ 全体を整形し、commit しない未追跡のファイルも書き換える)
+      - id: format-web
+        name: Format web sources with biome
+        language: system
+        entry: mise run format-web
+        files: ^web/
+      # 型検査は web/ 全体を見て、版は web/pnpm-lock.yaml と mise.lock で決まるので、設定だけの変更でも web/ 全体を検査する
+      - id: lint-web
+        name: Type-check, lint and check formatting of web sources with mise run lint-web
+        language: system
+        entry: mise run lint-web
+        files: ^(web/|mise\.toml$|mise\.lock$)
+        pass_filenames: false
+        include_deleted: true
       # CI の gitleaks job は commit 後の検知なので、commit 前に止めるのはこの hook が担う
       - id: gitleaks
         name: Scan staged changes for secrets with gitleaks

@@ -2,10 +2,13 @@
 
 Linux の Bluetooth アダプタで Pro Controller を模し、Nintendo Switch 2 にボタンとスティックの入力を HTTP で送る API です。
 Pro Controller の模倣は [nuxbt](https://github.com/hannahbee91/nuxbt) が行い、この API は接続の管理と入力の受け付けを担います。
+同じ port でブラウザ向けの画面 (web UI) も配信し、スマホやパソコンのブラウザから、Pro Controller と同じ配置のボタンとスティックで操作でき、ボタンの順番と長さを書いたマクロ (macro) も送れます。
 
 ```mermaid
 flowchart LR
-    client([HTTP client]) -- "HTTP (REST)" --> api[switch2-controller-api]
+    browser([ブラウザ]) -- "web UI (/static/)" --> api[switch2-controller-api]
+    browser -- "HTTP (REST)" --> api
+    client([HTTP client]) -- "HTTP (REST)" --> api
     api -- "nuxbt / BlueZ" --> adapter[Bluetooth アダプタ]
     adapter -- "Bluetooth Classic (HID)" --> switch[(Switch 2)]
 ```
@@ -22,13 +25,13 @@ flowchart LR
 
 ## デプロイ
 
-手元で `mise install` をしてから、ssh の接続先を `DEPLOY_HOST` に渡して実行します。ssh に tty を割り当てずに sudo を実行するので、接続先のユーザーはパスワードなしで sudo を使える必要があります。
+手元で `mise install` をしてから、ssh の接続先を `DEPLOY_HOST` に渡して実行します。deploy は web UI を手元でビルドするので、手元が Linux (Debian 等) なら、mise が入れる node が読む `libatomic1` を apt で入れておきます。ssh に tty を割り当てずに sudo を実行するので、接続先のユーザーはパスワードなしで sudo を使える必要があります。
 
 ```bash
 DEPLOY_HOST=<user>@<host> mise run deploy
 ```
 
-送るのは git で追跡している file で、未 commit の変更も含みます。新しく作った file は `git add` してから実行します。送った revision (`git describe --always`、未 commit の変更があれば `-dirty` を付ける) と、送った中身の tree の hash (未 commit の変更の中身も見分けられる) は、接続先の `/opt/switch2-controller-api/.venv/REVISION` に残ります。
+送るのは git で追跡している file (未 commit の変更を含みます) と、それから手元でビルドした web UI (`web/`) です。web UI は API の package の `static/` に置き、API と一緒に入ります。新しく作った file は `git add` してから実行します。送った revision (`git describe --always`、未 commit の変更があれば `-dirty` を付ける) と、送った中身の tree の hash (未 commit の変更の中身も見分けられる) は、接続先の `/opt/switch2-controller-api/.venv/REVISION` に残ります。
 
 `deploy/install.sh` が接続先で次を行います。
 
@@ -41,12 +44,12 @@ DEPLOY_HOST=<user>@<host> mise run deploy
 
 API を止める (5) 前に失敗すると、稼働中の API はそのまま動き、新しい venv は消します (4 の後なら、drop-in と unit は新しい版になります)。止めた後に失敗すると (起動しない、bluetoothd を起動し直せない等)、unit の状態と journal を出し、前に確かめた版があれば、そこへ戻す command (`.venv` を向け直して restart する) も出します。前の venv は `venvs/` に残り、drop-in と unit は新しい版のまま残ります。手元の deploy を中断しても、接続先の deploy は続くことがあります (続いている間は、次の deploy が lock で失敗します)。結果は接続先で、`/opt/switch2-controller-api/.venv/REVISION` (動いている版)、`.venv/VERIFIED` の有無 (確かめ終えた版にだけある)、`systemctl status switch2-controller-api` で確かめます。
 
-API は `http://<host>:8000` で待ち受けます。Swagger UI は `/docs` です。
+API は `http://<host>:8000` で待ち受けます。ブラウザで `http://<host>:8000/` を開くと web UI (`/static/`) に移ります。Swagger UI は `/docs` です。
 
 ブラウザで開いた外部のサイトのページから操作されないよう、次の要求を断ります。
 
 - `Host` のホスト名が、IP アドレス・`localhost`・`ALLOWED_HOSTS` のどれでもない要求 (`400`)。名前 (`switch2.local` 等) で接続するなら、その名前を `ALLOWED_HOSTS` に書きます。
-- `POST` で、`Origin` が API の URL と違う要求 (`403`)。curl など `Origin` を付けない client と、`/docs` の Swagger UI からの要求は通ります。
+- `POST` で、`Origin` が API の URL と違う要求 (`403`)。curl など `Origin` を付けない client と、web UI・`/docs` の Swagger UI からの要求は通ります。
 - body が 1 MiB を超える要求 (`413`)。
 
 reverse proxy の後ろに置くときは、proxy に `Host` を変えずに渡させ (nginx なら `proxy_set_header Host $http_host;`)、その名前を `ALLOWED_HOSTS` に書きます。proxy が TLS を終える (ブラウザで https で開く) なら、proxy に `X-Forwarded-Proto` を付けさせます (nginx なら `proxy_set_header X-Forwarded-Proto $scheme;`)。API がこの header を使うのは、uvicorn の `FORWARDED_ALLOW_IPS` (既定は `127.0.0.1`) の address から届いた要求だけなので、proxy が別の host にあれば、その IP アドレスを `/etc/switch2-controller-api.env` の `FORWARDED_ALLOW_IPS` に書きます。この header を使えないと、API は要求を http と見なし、https の `Origin` を付けた `POST` を `403` で断ります。
@@ -139,16 +142,24 @@ macro は 65,536 文字までです。合わない macro には、ほかの検�
 
 ## 開発
 
-[mise](https://mise.jdx.dev/) を使います。API サーバーの Python のプロジェクト (`pyproject.toml`・`uv.lock`・`.python-version`・`src/`・`tests/`) は `api/` の下にあり、Python を扱う `mise run` のタスクは、どこから実行しても `api/` で動きます。
+[mise](https://mise.jdx.dev/) を使います。API サーバーの Python のプロジェクト (`pyproject.toml`・`uv.lock`・`.python-version`・`src/`・`tests/`) は `api/` の下にあり、Python を扱う `mise run` のタスクは、どこから実行しても `api/` で動きます。web UI は `web/` の下の Astro と React のプロジェクト (pnpm) で、`*-web` のタスクは `web/` で動きます。
 
 ```bash
 mise trust    # このディレクトリの mise.toml を信頼する (初回のみ)
 mise install  # mise.lock で固定した版のツールを入れ、git hook (pre-commit / commit-msg) を登録する
 ```
 
-main を checkout したままの `git commit` は hook が止めるので、作業はブランチで行います。commit 時の hook は整形 (dprint・ruff)・lint (ruff・モジュール間の依存の import-linter・型の ty・shellcheck・jactionlint・zizmor・typos)・staged の差分の secret スキャン (gitleaks)・commit message の検査 (commitlint、Conventional Commits) を行います。CI (`.github/workflows/`) は PR ごとに同じ hook を全ファイルに実行し、x86_64 と arm64 の Debian 13 の container で本番と同じ手順による依存の build・import・テスト (`mise run check-runtime`)、全履歴の secret スキャン、PR タイトルの検査も行います。
+main を checkout したままの `git commit` は hook が止めるので、作業はブランチで行います。commit 時の hook は整形 (dprint・ruff・Biome)・lint (ruff・モジュール間の依存の import-linter・型の ty・web UI の型の astro check と Biome・shellcheck・jactionlint・zizmor・typos)・staged の差分の secret スキャン (gitleaks)・commit message の検査 (commitlint、Conventional Commits) を行います。CI (`.github/workflows/`) は PR ごとに同じ hook を全ファイルに実行し、x86_64 と arm64 の Debian 13 の container で本番と同じ手順による依存の build・import・テスト (`mise run check-runtime`)、全履歴の secret スキャン、PR タイトルの検査も行います。
 
 テスト (`api/tests/`) は、API に HTTP の要求を送って確かめます (uvicorn の `Server` で起動するものを含む)。Bluetooth の向こう側にあたる、nuxbt が起動する process (controller を管理する process、ペアリングを承認する agent、状態を共有する Manager、controller ごとの process) と、bluetoothd との D-Bus の接続 (`dbus.SystemBus`)、link key の受け取りと kernel への戻し・接続の切断に使う kernel の Bluetooth の管理 interface (MGMT) は偽物に置き換えるので、Switch とアダプタは要りません。HTTP から作れない controller の process の失敗と、設定の検証は、それぞれの入口 (`api/tests/test_controller_process.py`・`api/tests/test_settings.py`) から確かめます。unit の起動コマンド (uvicorn の CLI) と、nuxbt の process の起動・agent の BlueZ への登録 (D-Bus と GLib の main loop) は、テストを通らず、deploy の最後の確認で確かめます。MGMT の命令と event は、テストも deploy の確認も通らないので、実機で確かめます。nuxbt が依存する dbus-python と PyGObject は Linux でしか build できないので、手元の検査 (`mise run lint`) はそれらと、同じく native library の要る pycairo・evdev を除いた依存で行い (dbus と gi の型は検査しません)、テストは `mise run check-runtime` (CI と同じく Debian 13 で root) で実行します。
+
+web UI の開発サーバーは、deploy した host の API を `API_URL` に渡して起動します (API は Linux の Bluetooth を使うので、手元では動きません)。`http://127.0.0.1:4321/static/` を開くと、`/api` への要求はその API へ送られ、画面の操作は実際の Switch に届きます。
+
+```bash
+API_URL=http://<host>:8000 mise run dev-web
+```
+
+web UI の API の型 (`web/src/api/client.ts`) は API の schema に合わせて手で書いています。API の request・response を変えたら、合わせて直します (API は import の時点で D-Bus の library を要るので、手元では OpenAPI から型を生成できません)。
 
 ### 依存の更新
 
@@ -158,11 +169,12 @@ main を checkout したままの `git commit` は hook が止めるので、作
 | ---------------------------------------------- | ------------------------------------------------- |
 | Renovate が作る版の更新の PR                   | preset の `minimumReleaseAge`                     |
 | `api/uv.lock` の再解決 (`lockFileMaintenance`) | `api/pyproject.toml` の `[tool.uv] exclude-newer` |
+| `pnpm install` が解決する web UI の依存        | `web/pnpm-workspace.yaml` の `minimumReleaseAge`  |
 | 手元の `mise use` / `mise upgrade`             | `mise.toml` の `minimum_release_age`              |
 
-次は 7 日を待たずに PR になります。脆弱性の alert による更新 (自動では merge しない)、dope-corp/.github の preset と reusable workflow の更新 (minor / patch は自動で merge する)、action の同じ tag のまま commit SHA だけが変わる更新 (digest) です。Docker の image の digest は、Docker Hub がその tag を最後に push した時刻から 7 日を待ちます。prek が hook 用に作る隔離環境 (commitlint 等) の推移的な依存にも猶予はかかりません。
+次は 7 日を待たずに PR になります。脆弱性の alert による更新 (自動では merge しない)、dope-corp/.github の preset と reusable workflow の更新 (minor / patch は自動で merge する)、action の同じ tag のまま commit SHA だけが変わる更新 (digest) です。Docker の image の digest は、Docker Hub がその tag を最後に push した時刻から 7 日を待ちます。prek が hook 用に作る隔離環境 (commitlint 等) の推移的な依存にも猶予はかかりません。ただし web UI の依存は、`pnpm install` 自身が `web/pnpm-workspace.yaml` の `minimumReleaseAge` で 7 日未満の版を拒むので、脆弱性の修正版が公開から 7 日未満なら、その版を同じファイルの `minimumReleaseAgeExclude` に足して入れます。
 
-minor / patch、`api/uv.lock` の再解決、CI の verify job が使う Debian の image の digest は、CI が通れば Renovate が自動で merge します。nuxbt は `nuxbt_patches.py` が内部を差し替えるので版を固定し、更新の PR は自動で merge しません。差し替えが今も効くかを実機で確かめ (テストは、controller の process で動く差し替えの多くを通りません)、`api/src/switch2_controller_api/nuxbt_patches.py` の `_PATCHED_NUXBT_VERSION` を同じ PR で新しい版に変えてから、手で merge します (変えないと import で止まり、CI の verify job が落ちます)。`api/.python-version` の Python の minor は、nuxbt 等の対応を確かめてから手で上げます。`mise.toml` の `[tools]` を手で変えたら、`mise lock` で `mise.lock` を追従させて同じ commit に含めます。
+minor / patch、`api/uv.lock` と `web/pnpm-lock.yaml` の再解決、CI の verify job が使う Debian の image の digest は、CI が通れば Renovate が自動で merge します。nuxbt は `nuxbt_patches.py` が内部を差し替えるので版を固定し、更新の PR は自動で merge しません。差し替えが今も効くかを実機で確かめ (テストは、controller の process で動く差し替えの多くを通りません)、`api/src/switch2_controller_api/nuxbt_patches.py` の `_PATCHED_NUXBT_VERSION` を同じ PR で新しい版に変えてから、手で merge します (変えないと import で止まり、CI の verify job が落ちます)。`api/.python-version` の Python の minor は、nuxbt 等の対応を確かめてから手で上げます。`mise.toml` の `[tools]` を手で変えたら、`mise lock` で `mise.lock` を追従させて同じ commit に含めます。
 
 共通ファイルは [dope-corp/template](https://github.com/dope-corp/template) から取り込んでいます。`mise run template-diff` で template の main との差分を表示します。
 
@@ -176,9 +188,9 @@ minor / patch、`api/uv.lock` の再解決、CI の verify job が使う Debian 
 
 - **Usage:** `check-runtime`
 
-本番と同じ手順 (deploy/stage.sh と deploy/build-venv.sh) で依存を入れ、API のモジュールを import し、テスト (api/tests/) を実行する (CI の verify job と同じ)。引数は pytest に渡す。pytest は api/ で動くので、引数のパスは api/ からの相対パスで書く (例: tests/test_settings.py)。
+本番と同じ手順 (deploy/stage.sh と deploy/build-venv.sh) で web UI をビルドして依存を入れ、API のモジュールと web UI のファイルが入ったことを確かめ、テスト (api/tests/) を実行する (CI の verify job と同じ)。引数は pytest に渡す。pytest は api/ で動くので、引数のパスは api/ からの相対パスで書く (例: tests/test_settings.py)。
 
-Debian 13 で root として実行する (apt で build 用のパッケージを入れる)。
+Debian 13 で root として実行する (apt で build 用のパッケージを入れる)。web UI をビルドする node が使う libatomic1 は、先に apt で入れておく (CI の verify job と同じ)。
 
 ## `deploy`
 
@@ -187,7 +199,15 @@ Debian 13 で root として実行する (apt で build 用のパッケージを
 DEPLOY_HOST (ssh の接続先) に API を入れて起動し直し、要求に応えるまで確かめる。
 
 接続先は Debian 13 で、Bluetooth のアダプタを持ち、ssh のユーザーがパスワードなしで sudo を使えること。
-送るのは git で追跡している file (未 commit の変更を含む) で、送った revision と中身の tree の hash を接続先の /opt/switch2-controller-api/.venv/REVISION に残す。
+送るのは git で追跡している file (未 commit の変更を含む) と、それから手元でビルドした web UI で、送った revision と中身の tree の hash を接続先の /opt/switch2-controller-api/.venv/REVISION に残す。
+
+## `dev-web`
+
+- **Usage:** `dev-web`
+
+web UI の開発サーバーを http://127.0.0.1:4321/static/ で起動する。/api への要求は API_URL の API (例: http://192.0.2.10:8000) へ送る。
+
+API は Linux の Bluetooth を使うので、手元では動かさず、deploy した host の API を http で直に指す (TLS を終える reverse proxy を指すと、API が Origin の scheme を https と比べて POST を 403 で断る)。
 
 ## `docs`
 
@@ -201,11 +221,25 @@ README.md のタスク一覧を mise.toml から生成し直す
 
 Python のコードの import を並べ替え、整形する (ファイルを書き換える)
 
+## `format-web`
+
+- **Usage:** `format-web`
+
+web UI (web/) のファイルを整形し、import と CSS のプロパティを並べ替える (ファイルを書き換える)。引数にファイルを渡すと、それだけを整形する
+
 ## `lint`
 
 - **Usage:** `lint`
 
 Python のコードを、ファイルを書き換えずに検査する (lint・整形・モジュール間の依存・型)。
+
+1 つの検査が失敗しても残りを実行し、最後に失敗を返す。
+
+## `lint-web`
+
+- **Usage:** `lint-web`
+
+web UI (web/) を、ファイルを書き換えずに検査する (型・lint・整形)。
 
 1 つの検査が失敗しても残りを実行し、最後に失敗を返す。
 
