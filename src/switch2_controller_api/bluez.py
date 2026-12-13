@@ -2,10 +2,11 @@
 
 import logging
 from dataclasses import dataclass
+from typing import NamedTuple
 
 import dbus
 import dbus.exceptions
-from nuxbt.agent import SERVICE_NAME
+from nuxbt.agent import BLUEZ_OBJECT_PATH, SERVICE_NAME
 
 from switch2_controller_api.errors import AdapterUnavailableError
 
@@ -47,16 +48,37 @@ def _objects() -> _Objects:
         bus.close()
 
 
-def adapter_paths() -> list[str]:
-    """BlueZ が持つアダプタの D-Bus の path。
+class Adapter(NamedTuple):
+    """BlueZ のアダプタ。"""
 
-    :raises dbus.exceptions.DBusException: bluetoothd に問い合わせられない
+    # D-Bus の path (/org/bluez/hciN)
+    path: str
+    # Bluetooth の address (英字は大文字)
+    address: str
+
+    @property
+    def index(self) -> int:
+        """kernel のアダプタの番号 (path の hciN の N)。"""
+        return int(self.path.removeprefix(f"{BLUEZ_OBJECT_PATH}/hci"))
+
+
+def find_adapter() -> Adapter:
+    """API が使うアダプタ。アダプタが複数あれば、path の順で最初のもの。
+
+    :raises AdapterUnavailableError: bluetoothd に問い合わせられないか、アダプタが無い
     """
-    return [
-        str(path)
-        for path, interfaces in _objects().items()
+    try:
+        objects = _objects()
+    except dbus.exceptions.DBusException as e:
+        raise AdapterUnavailableError(f"cannot read BlueZ adapters: {e}") from e
+    adapters = [
+        Adapter(str(path), str(interfaces[_ADAPTER_INTERFACE]["Address"]).upper())
+        for path, interfaces in objects.items()
         if _ADAPTER_INTERFACE in interfaces
     ]
+    if not adapters:
+        raise AdapterUnavailableError("no Bluetooth adapter is available")
+    return min(adapters)
 
 
 def _find_device(objects: _Objects, address: str) -> dict[str, object] | None:

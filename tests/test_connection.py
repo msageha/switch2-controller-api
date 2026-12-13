@@ -515,10 +515,12 @@ def test_status_reports_what_bluez_knows_about_the_target(
     switches.devices[BONDED_SWITCH] = {
         "Paired": True,
         "Bonded": True,
-        "Connected": True,
+        "Connected": False,
     }
     with api(switch_address=BONDED_SWITCH) as client:
         wait_until(lambda: switches.created == [BONDED_SWITCH])
+        # API は controller を作る前に残った接続を切るので、接続は作った後に起こす
+        switches.devices[BONDED_SWITCH]["Connected"] = True
         body = status(client)
     assert body["bluetooth"] == {
         "adapter_address": ADAPTER_ADDRESS,

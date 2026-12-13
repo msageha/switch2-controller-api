@@ -7,6 +7,9 @@ Bluetooth の向こう側は、テストから制御できないので境界で�
   API の process で動く nuxbt (``Nuxbt`` の method と、この API の差し替え) は本物を使う。Switch の接続・controller の process の
   終了・入力の完了は、テストが ``Switches`` から起こす
 - bluetoothd (D-Bus の BlueZ): ``FakeBus`` (``dbus.SystemBus`` の代わり) が ``Switches`` の BlueZ の状態を返す
+- kernel の Bluetooth の管理 interface (MGMT): ``FakeLinkKeyEvents`` は link key の変化を知らせない (ペアリングした Switch
+  の key も受け取らない)。``FakeManagement`` は Switch との接続を切ると、``Switches`` の BlueZ の状態でもその機器を切断した
+  ことにする
 - API の process の終了 (``os._exit``): conftest.py の ``exits`` fixture が記録する
 - Controller が経過を測る時計: ``Clock``。テストが進めたときだけ進む
 """
@@ -28,6 +31,7 @@ from nuxbt.controller.input import InputParser
 from nuxbt.nuxbt import NuxbtCommands
 
 from switch2_controller_api.main import app
+from switch2_controller_api.mgmt import LinkKey, LinkKeyEvent
 from switch2_controller_api.nuxbt_patches import Nuxbt
 
 ADAPTER_PATH = "/org/bluez/hci0"
@@ -55,13 +59,16 @@ type _StartController = Callable[
 
 
 class Clock:
-    """Controller が読む ``time.monotonic``。テストが進めたときだけ進む。"""
+    """Controller が使う ``time`` (``monotonic`` と ``sleep``)。テストが進めたときと、Controller が sleep したときだけ進む。"""
 
     def __init__(self) -> None:
         self._now = time.monotonic()
 
     def monotonic(self) -> float:
         return self._now
+
+    def sleep(self, seconds: float) -> None:
+        self.advance(seconds)
 
     def advance(self, seconds: float) -> None:
         self._now += seconds
@@ -313,6 +320,34 @@ def _crash_later(state: dict[str, object]) -> None:
     )
     timer.daemon = True
     timer.start()
+
+
+class FakeLinkKeyEvents:
+    """``LinkKeyEvents`` の偽物。kernel は link key の変化を知らせず、iterator は close まで待ってから終わる。"""
+
+    def __init__(self) -> None:
+        self._closed = threading.Event()
+
+    def __iter__(self) -> Iterator[LinkKeyEvent]:
+        self._closed.wait()
+        yield from ()
+
+    def close(self) -> None:
+        self._closed.set()
+
+
+class FakeManagement:
+    """``disconnect`` と ``load_link_key`` の偽物。偽の Switch は認証を求めないので、受け取った link key は使わない。"""
+
+    def __init__(self, switches: Switches) -> None:
+        self._switches = switches
+
+    def disconnect(self, _adapter_index: int, address: str) -> None:
+        if address in self._switches.devices:
+            self._switches.devices[address]["Connected"] = False
+
+    def load_link_key(self, _adapter_index: int, _address: str, _key: LinkKey) -> None:
+        pass
 
 
 class FakeBus:

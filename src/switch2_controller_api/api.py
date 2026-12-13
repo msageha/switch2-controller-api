@@ -42,9 +42,10 @@ class BluetoothStatusResponse(BaseModel):
     )
     switch_bonded: bool | None = Field(
         description=(
-            "再接続の対象の link key を BlueZ が保存しているか。true なら、切断の後に nuxbt の再接続 (最大 2 回) が失敗しても、"
-            "RETRY_INTERVAL ごとにこちらから再接続を試す。false なら Switch からの接続を待ち受ける。"
-            "Switch 2 はペアリングで No Bonding を指定し、BlueZ が link key を保存しないので false になる。対象が無いときは null"
+            "再接続の対象の link key を、この API か BlueZ が保存しているか。true なら、切断の後に nuxbt の再接続 (最大 2 回) が"
+            "失敗しても、RETRY_INTERVAL ごとにこちらから再接続を試す。false なら Switch からの接続を待ち受ける。"
+            "Switch 2 はペアリングで No Bonding を指定するので BlueZ は link key を保存しないが、この API はペアリングで決まった key を"
+            "保存する。対象が無いときは null"
         )
     )
     switch_connected: bool | None = Field(
@@ -67,7 +68,7 @@ class StatusResponse(BaseModel):
         )
     )
     player: int | None = Field(
-        description="Switch が割り当てた player 番号 (1〜4)。接続していないか、割り当ての前は null"
+        description="Switch が割り当てた player 番号 (1〜4)。接続していなければ null"
     )
     pending_input_seconds: float = Field(
         description=(
@@ -76,7 +77,9 @@ class StatusResponse(BaseModel):
         )
     )
     bluetooth: BluetoothStatusResponse | None = Field(
-        description="BlueZ から読んだ状態。bluetoothd に問い合わせられないときは null"
+        description=(
+            "BlueZ から読んだ状態 (switch_bonded は、この API が残した link key も含む)。bluetoothd に問い合わせられないときは null"
+        )
     )
 
 
@@ -180,8 +183,9 @@ def status(controller: ControllerDep) -> StatusResponse:
         503: {
             "model": ErrorResponse,
             "description": (
-                "bluetoothd に問い合わせられないか、使えるアダプタが無く、待ち受けを作り始められない。今の接続は切り、"
-                "mode は pairing のまま、RETRY_INTERVAL ごとに待ち受けを作り直す"
+                "bluetoothd に問い合わせられないか、使えるアダプタが無いか、kernel が再接続の対象との接続の切断や link key の"
+                "戻しに失敗し、待ち受けを作り始められない。今の接続は切り、mode は pairing のまま、RETRY_INTERVAL ごとに待ち受けを"
+                "作り直す"
             ),
         }
     },
@@ -214,9 +218,9 @@ def pair(controller: ControllerDep) -> StatusResponse:
         503: {
             "model": ErrorResponse,
             "description": (
-                "bluetoothd に問い合わせられないか、使えるアダプタが無い。link key の有無を問い合わせられなかったときは、"
-                "何も変えない。controller を作り始められなかったときは、今の接続を切り、対象と mode を変えたうえで、"
-                "RETRY_INTERVAL ごとに作り直す"
+                "bluetoothd に問い合わせられないか、使えるアダプタが無いか、kernel が対象との接続の切断や link key の戻しに"
+                "失敗した。link key の有無を問い合わせられなかったときは、何も変えない。controller を作り始められなかったときは、"
+                "今の接続を切り、対象と mode を変えたうえで、RETRY_INTERVAL ごとに作り直す"
             ),
         },
     },
@@ -227,8 +231,10 @@ def reconnect(
     """再接続の対象の Switch へ接続し直し、mode を reconnect に戻す。body は省略できる。
 
     switch_address を渡すと、その Switch を再接続の対象にする。
-    link key を BlueZ が保存している Switch へは、こちらから接続し直す。Switch がスリープ中や「持ちかた/順番を変える」の画面では接続できない。
-    保存していない Switch (Switch 2) には、こちらから接続せず、本体からの再接続を待ち受け直す。
+    link key を保存している Switch (API が使うアダプタでのペアリングで API が受け取った key か、BlueZ が保存した key がある
+    Switch。API が起動し直しても残るのは、再接続の対象の key だけ) へは、こちらから接続し直す。
+    Switch がスリープ中や「持ちかた/順番を変える」の画面では接続できない。保存していない Switch には、こちらから接続せず、
+    本体からの再接続を待ち受け直す。
     接続していると、今の接続を切って本体から接続してくるまで操作できなくなるので、409 で断る。
     """
     controller.reconnect(body.switch_address if body is not None else None)

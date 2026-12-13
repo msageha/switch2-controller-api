@@ -35,7 +35,7 @@ class Settings(BaseSettings):
     state_directory: Path | None = Field(
         default=None,
         description=(
-            "再接続の対象と mode (/api/status の mode) を残し、API が起動し直しても使う directory。"
+            "再接続の対象と mode (/api/status の mode) と、対象とのペアリングで決まった link key を残し、API が起動し直しても使う directory。"
             "systemd の unit の StateDirectory= が設定する。無ければ残さない"
         ),
     )

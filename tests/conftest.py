@@ -18,6 +18,8 @@ from support import (
     ApiClient,
     Clock,
     FakeBus,
+    FakeLinkKeyEvents,
+    FakeManagement,
     FakeNuxbt,
     StartApi,
     Switches,
@@ -67,6 +69,16 @@ def switches(monkeypatch: pytest.MonkeyPatch) -> Switches:
         return world.nuxbt
 
     monkeypatch.setattr(switch2_controller_api.controller, "Nuxbt", create_nuxbt)
+    monkeypatch.setattr(
+        switch2_controller_api.controller, "LinkKeyEvents", FakeLinkKeyEvents
+    )
+    management = FakeManagement(world)
+    monkeypatch.setattr(
+        switch2_controller_api.controller, "disconnect", management.disconnect
+    )
+    monkeypatch.setattr(
+        switch2_controller_api.controller, "load_link_key", management.load_link_key
+    )
     monkeypatch.setattr(switch2_controller_api.controller, "time", world.clock)
     monkeypatch.setattr(dbus, "SystemBus", lambda **_: FakeBus(world))
     return world
@@ -104,7 +116,7 @@ def api(
 
 @pytest.fixture
 def connected(api: StartApi, switches: Switches) -> Generator[ApiClient]:
-    """ペアリングで Switch 2 (link key の無い Switch) と接続した API。"""
+    """ペアリングで Switch 2 と接続した API。偽の MGMT は link key を知らせないので、API は対象の key を持たない。"""
     with api() as client:
         assert client.post("/api/pair").status_code == 202
         switches.connect(PAIRED_SWITCH)
