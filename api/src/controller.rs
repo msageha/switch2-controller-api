@@ -42,8 +42,7 @@ const SESSION_START_POLL: Duration = Duration::from_millis(33);
 /// Switch との接続の状態。
 ///
 /// - disconnected: controller が無い (再接続の対象が無い、mode が stopped、作るのに失敗した後、起動の直後の最初の確認の前)
-/// - initializing: controller を作っている。作り終えるまで controller を使う要求 (/api/status を含む) は待たされるので、
-///   応答には現れない
+/// - initializing: controller を作っている (前の controller を止めてから、アダプタを設定し終えるまで)
 /// - connecting: Switch からの接続 (ペアリング・再接続) を待ち受けている。接続してきた Switch との初期化の間と、
 ///   mode が reconnect の待ち受けに対象と別の Switch が接続してから切るまでも含む
 /// - reconnecting: こちらから Switch へ接続している。接続した後、Switch が handshake で player 番号を決めるまでを含む
@@ -151,6 +150,9 @@ pub struct Controller {
     bluetooth: Arc<dyn Bluetooth>,
     clock: Arc<dyn Clock>,
     notifier: Notifier,
+    /// 接続を変える操作 (ペアリング・再接続・切断・watcher の作り直し・終了) を 1 つずつ行う。Bluetooth の呼び出しと待ちは
+    /// この lock だけを持って行い、`state` の lock は値を読み書きする間だけ持つので、状態の読み出しと入力はそれを待たない
+    operation: Mutex<()>,
     state: Mutex<State>,
     stopped: Mutex<bool>,
     stop_requested: Condvar,
@@ -163,6 +165,8 @@ pub struct Controller {
 struct State {
     target_file: Option<SavedTargetFile>,
     session: Option<(u64, Box<dyn Session>)>,
+    /// controller を作り直している (前の controller を止めてから、次の controller を作り終えるまで)
+    attaching: bool,
     next_index: u64,
     /// 最後に controller を作ったアダプタ。link key はこのアダプタのものだけを受け取る
     adapter: Option<Adapter>,
@@ -244,6 +248,7 @@ impl Controller {
         let state = State {
             target_file,
             session: None,
+            attaching: false,
             next_index: 0,
             adapter: None,
             // file が無いときに加えて、対象の無い file (SWITCH_ADDRESS を設定せずに起動した後に残る) のときも
@@ -266,6 +271,7 @@ impl Controller {
             bluetooth,
             clock,
             notifier,
+            operation: Mutex::new(()),
             state: Mutex::new(state),
             stopped: Mutex::new(false),
             stop_requested: Condvar::new(),
@@ -312,10 +318,13 @@ impl Controller {
             self.link_keys_closing.store(true, Ordering::SeqCst);
             receiver.join().expect("the link key receiver does not panic");
         }
-        let mut state = lock(&self.state);
-        state.refresh();
-        state.save_target();
-        state.detach();
+        let _operation = lock(&self.operation);
+        {
+            let mut state = lock(&self.state);
+            state.refresh();
+            state.save_target();
+        }
+        self.detach();
     }
 
     /// 今の接続を切ってペアリングを待ち受け、最初に接続した Switch を再接続の対象にする。接続するまでは今の対象を残す。
@@ -325,11 +334,14 @@ impl Controller {
     ///
     /// Bluetooth のアダプタを使えない。
     pub fn pair(&self) -> Result<(), RequestError> {
-        let mut state = lock(&self.state);
-        state.refresh();
-        state.mode = ConnectionMode::Pairing;
-        state.save_target();
-        self.attach(&mut state, SessionTarget::AnySwitch)?;
+        let _operation = lock(&self.operation);
+        {
+            let mut state = lock(&self.state);
+            state.refresh();
+            state.mode = ConnectionMode::Pairing;
+            state.save_target();
+        }
+        self.attach(SessionTarget::AnySwitch)?;
         Ok(())
     }
 
@@ -342,38 +354,47 @@ impl Controller {
     /// address を省略し再接続の対象も無い、Switch に接続していて接続し直す相手の link key が無い (今の接続を切ると、本体から
     /// 接続してくるまで戻らない)、または Bluetooth のアダプタを使えない。
     pub fn reconnect(&self, switch_address: Option<Address>) -> Result<(), RequestError> {
-        let mut state = lock(&self.state);
-        state.refresh();
-        let Some(address) = switch_address.or(state.switch_address) else {
+        let _operation = lock(&self.operation);
+        let Some(address) = switch_address.or_else(|| {
+            let mut state = lock(&self.state);
+            state.refresh();
+            state.switch_address
+        }) else {
             return Err(RequestError::NotConnected(
                 "no Switch to reconnect to: pair first or pass switch_address".to_owned(),
             ));
         };
-        let bonded = self.has_link_key(&state, address)?;
-        // bluetoothd の応答を待つ間に接続を終えた Switch も切らないよう、待った後の状態で決める
-        let (_, connection_state) = state.refresh();
-        if !bonded && connection_state == ConnectionState::Connected {
-            return Err(RequestError::AlreadyConnected(format!(
-                "connected to a Switch, and {address} has no stored link key: reconnecting would drop the \
-                 connection until the Switch connects again; send /api/disconnect first"
-            )));
+        let bonded = self.has_link_key(address)?;
+        {
+            let mut state = lock(&self.state);
+            // bluetoothd の応答を待つ間に接続を終えた Switch も切らないよう、待った後の状態で決める
+            let (_, connection_state) = state.refresh();
+            if !bonded && connection_state == ConnectionState::Connected {
+                return Err(RequestError::AlreadyConnected(format!(
+                    "connected to a Switch, and {address} has no stored link key: reconnecting would drop the \
+                     connection until the Switch connects again; send /api/disconnect first"
+                )));
+            }
+            state.switch_address = Some(address);
+            state.mode = ConnectionMode::Reconnect;
+            state.save_target();
+            // 接続し直すよう頼まれたときは、それまでに失敗が続いていても、失敗の直後から早く試し直す
+            state.reconnect_retry_interval = MIN_RETRY_INTERVAL;
         }
-        state.switch_address = Some(address);
-        state.mode = ConnectionMode::Reconnect;
-        state.save_target();
-        // 接続し直すよう頼まれたときは、それまでに失敗が続いていても、失敗の直後から早く試し直す
-        state.reconnect_retry_interval = MIN_RETRY_INTERVAL;
-        self.attach(&mut state, session_target(Some(address), bonded))?;
+        self.attach(session_target(Some(address), bonded))?;
         Ok(())
     }
 
     /// 接続を切り、/api/reconnect か /api/pair を送るまで接続しない。再接続の対象は残す。
     pub fn disconnect(&self) {
-        let mut state = lock(&self.state);
-        state.refresh();
-        state.mode = ConnectionMode::Stopped;
-        state.save_target();
-        state.detach();
+        let _operation = lock(&self.operation);
+        {
+            let mut state = lock(&self.state);
+            state.refresh();
+            state.mode = ConnectionMode::Stopped;
+            state.save_target();
+        }
+        self.detach();
     }
 
     /// 実行中と待ち行列の入力を捨て、押している入力を離し、新しい input_epoch を返す。
@@ -517,9 +538,10 @@ impl Controller {
 
     /// こちらから `address` の Switch へ接続したときに認証できる link key があるか。API が使うアダプタでペアリングして
     /// この API が残した key か、BlueZ が保存した key。
-    fn has_link_key(&self, state: &State, address: Address) -> Result<bool, AdapterUnavailableError> {
+    fn has_link_key(&self, address: Address) -> Result<bool, AdapterUnavailableError> {
+        let paired = lock(&self.state).link_keys.get(&address).cloned();
         // アダプタを問い合わせるのは、この API が key を持つときだけ。持たない Switch では、アダプタが無くても判断できる
-        if let Some(paired) = state.link_keys.get(&address)
+        if let Some(paired) = paired
             && paired.adapter_address == bluez::find_adapter(self.bluetooth.as_ref())?.address
         {
             return Ok(true);
@@ -527,11 +549,15 @@ impl Controller {
         bluez::is_bonded(self.bluetooth.as_ref(), address)
     }
 
-    fn attach(&self, state: &mut State, target: SessionTarget) -> Result<(), AdapterUnavailableError> {
-        state.detach();
+    /// 今の controller を外して、`target` に接続する controller を作る。
+    fn attach(&self, target: SessionTarget) -> Result<(), AdapterUnavailableError> {
+        lock(&self.state).attaching = true;
+        self.detach();
+        let result = self.create_session(target);
+        let mut state = lock(&self.state);
+        state.attaching = false;
         // 待ち受けと、作り終えられなかったとき (アダプタを使えない等) は、RETRY_INTERVAL の後に作り直す
         let mut retry_interval = state.retry_interval;
-        let result = self.create_session(state, target);
         match &result {
             Ok(()) if matches!(target, SessionTarget::Reconnect(_)) => {
                 retry_interval = state.reconnect_retry_interval;
@@ -546,10 +572,29 @@ impl Controller {
         result
     }
 
-    fn create_session(&self, state: &mut State, target: SessionTarget) -> Result<(), AdapterUnavailableError> {
+    /// controller を外し、止まるまで待つ。
+    fn detach(&self) {
+        let session = {
+            let mut state = lock(&self.state);
+            // 外す前に、ペアリングで接続した Switch を再接続の対象に写す
+            state.refresh();
+            state.session.take()
+        };
+        if let Some((_, session)) = session {
+            session.stop();
+        }
+    }
+
+    fn create_session(&self, target: SessionTarget) -> Result<(), AdapterUnavailableError> {
         let adapter = bluez::find_adapter(self.bluetooth.as_ref())?;
-        state.adapter = Some(adapter.clone());
-        if let Some(address) = state.switch_address {
+        let (switch_address, key) = {
+            let mut state = lock(&self.state);
+            state.adapter = Some(adapter.clone());
+            let switch_address = state.switch_address;
+            let key = switch_address.and_then(|address| state.link_key_for(address, adapter.address));
+            (switch_address, key)
+        };
+        if let Some(address) = switch_address {
             // 前の接続 (ACL) が残っていると、Switch は張り直した HID の接続で handshake をせず、入力を受け付けない
             self.bluetooth.disconnect(adapter.index(), address)?;
             if matches!(target, SessionTarget::Reconnect(_)) {
@@ -558,21 +603,30 @@ impl Controller {
             // Switch は、こちらからの接続にも待ち受けへの接続にも、覚えている key で認証を求める。kernel はペアリングした
             // 接続が切れると key を消し、bluetoothd は起動すると kernel の key の一覧を置き換えるので、残した key を戻す。
             // 前の接続を切る前に戻すと、その接続の後始末で kernel が消す
-            if let Some(key) = state.link_key_for(address, adapter.address) {
+            if let Some(key) = key {
                 self.bluetooth.load_link_key(adapter.index(), address, &key)?;
             }
         }
-        let session = match self.bluetooth.start_session(&adapter, target) {
-            Ok(session) => session,
-            Err(error) => fatal(&format!("cannot start a controller session: {error}")),
-        };
+        {
+            // 作らせた session は、state に置くまで状態の読み出しから見えないので、置くまでを 1 回の lock で行う
+            let mut state = lock(&self.state);
+            let session = match self.bluetooth.start_session(&adapter, target) {
+                Ok(session) => session,
+                Err(error) => fatal(&format!("cannot start a controller session: {error}")),
+            };
+            let index = state.next_index;
+            state.session = Some((index, session));
+            state.next_index += 1;
+        }
         // 作り始め (initializing) を抜けるまで待つ。こちらから接続する session は handshake を待たずに connected へ移り
         // うるので、initializing を抜けたら戻る
-        while session.state().phase == SessionPhase::Initializing {
+        while lock(&self.state)
+            .session
+            .as_ref()
+            .is_some_and(|(_, session)| session.state().phase == SessionPhase::Initializing)
+        {
             thread::sleep(SESSION_START_POLL);
         }
-        state.session = Some((state.next_index, session));
-        state.next_index += 1;
         Ok(())
     }
 
@@ -588,35 +642,38 @@ impl Controller {
     }
 
     fn apply_link_key_event(&self, event: &LinkKeyEvent) {
-        let mut state = lock(&self.state);
-        // ほかのアダプタの key は、そのアダプタでしか使えない
-        let Some(adapter) = state
-            .adapter
-            .clone()
-            .filter(|adapter| adapter.index() == event.adapter_index)
-        else {
-            return;
+        let (adapter, key) = {
+            let mut state = lock(&self.state);
+            // ほかのアダプタの key は、そのアダプタでしか使えない
+            let Some(adapter) = state
+                .adapter
+                .clone()
+                .filter(|adapter| adapter.index() == event.adapter_index)
+            else {
+                return;
+            };
+            if let Some(key) = &event.key {
+                // ペアリングでは、接続した Switch を再接続の対象にするより先に key が届くので、相手によらず受け取る
+                info!("received the link key for {}", event.address);
+                state.link_keys.insert(
+                    event.address,
+                    PairedKey {
+                        adapter_address: adapter.address,
+                        key: key.clone(),
+                    },
+                );
+                return;
+            }
+            // bluetoothd は一時のペアリングの接続が切れると、kernel の key を消す (Unpair Device)。その前に API が key を
+            // 戻していたら消されるので、戻し直す。kernel は key を持っていたときだけ知らせる
+            let Some(key) = state.link_key_for(event.address, adapter.address) else {
+                return;
+            };
+            if state.switch_address != Some(event.address) {
+                return;
+            }
+            (adapter, key)
         };
-        if let Some(key) = &event.key {
-            // ペアリングでは、接続した Switch を再接続の対象にするより先に key が届くので、相手によらず受け取る
-            info!("received the link key for {}", event.address);
-            state.link_keys.insert(
-                event.address,
-                PairedKey {
-                    adapter_address: adapter.address,
-                    key: key.clone(),
-                },
-            );
-            return;
-        }
-        // bluetoothd は一時のペアリングの接続が切れると、kernel の key を消す (Unpair Device)。その前に API が key を戻して
-        // いたら消されるので、戻し直す。kernel は key を持っていたときだけ知らせる
-        let Some(key) = state.link_key_for(event.address, adapter.address) else {
-            return;
-        };
-        if state.switch_address != Some(event.address) {
-            return;
-        }
         if let Err(error) = self.bluetooth.load_link_key(adapter.index(), event.address, &key) {
             warn!("cannot restore the link key for {} again: {error}", event.address);
         }
@@ -635,12 +692,12 @@ impl Controller {
                 }
             }
             let result = catch_unwind(AssertUnwindSafe(|| {
-                let mut state = lock(&self.state);
+                let _operation = lock(&self.operation);
                 // 周期の待ちを終えた直後に close が始まったときは、外される controller を作り直さずに終える
                 if *lock(&self.stopped) {
                     return Ok(false);
                 }
-                self.tick(&mut state).map(|()| true)
+                self.tick().map(|()| true)
             }));
             match result {
                 Ok(Ok(true)) => {}
@@ -660,101 +717,120 @@ impl Controller {
         }
     }
 
-    fn tick(&self, state: &mut State) -> Result<(), AdapterUnavailableError> {
-        let (snapshot, connection_state) = state.refresh();
+    fn tick(&self) -> Result<(), AdapterUnavailableError> {
         let now = self.now();
-        let index = state.session.as_ref().map(|(index, _)| *index);
-        // 作り直した controller は、前の controller と同じ状態でも、作り直した後から時間を数える
-        let changed = (index, connection_state) != state.observed;
-        if changed {
-            state.observed = (index, connection_state);
-            state.observed_since = now;
-        }
-        // file には今の対象と mode を写す (ペアリングで接続した Switch と、最初の起動で SWITCH_ADDRESS から決めた対象を含む)
-        state.save_target();
-        if connection_state == ConnectionState::Connected {
-            return Ok(());
-        }
-        if connection_state == ConnectionState::Crashed && changed {
-            error!(
-                "controller {} stopped: {}",
-                index.unwrap_or_default(),
-                state.error.as_deref().unwrap_or_default()
-            );
-        }
-        if let Some(snapshot) = &snapshot
-            && connection_state == ConnectionState::Connecting
-            && let Some(other) = other_switch(&snapshot.state, state.switch_address)
-        {
+        let (snapshot, connection_state, other) = {
+            let mut state = lock(&self.state);
+            let (snapshot, connection_state) = state.refresh();
+            let index = state.session.as_ref().map(|(index, _)| *index);
+            // 作り直した controller は、前の controller と同じ状態でも、作り直した後から時間を数える
+            let changed = (index, connection_state) != state.observed;
+            if changed {
+                state.observed = (index, connection_state);
+                state.observed_since = now;
+            }
+            // file には今の対象と mode を写す (ペアリングで接続した Switch と、最初の起動で SWITCH_ADDRESS から決めた対象を
+            // 含む)
+            state.save_target();
+            if connection_state == ConnectionState::Connected {
+                return Ok(());
+            }
+            if connection_state == ConnectionState::Crashed && changed {
+                error!(
+                    "controller {} stopped: {}",
+                    index.unwrap_or_default(),
+                    state.error.as_deref().unwrap_or_default()
+                );
+            }
+            let other = snapshot
+                .as_ref()
+                .filter(|_| connection_state == ConnectionState::Connecting)
+                .and_then(|snapshot| other_switch(&snapshot.state, state.switch_address));
+            if let Some(other) = other {
+                warn!(
+                    "{other} connected instead of {}; disconnecting it",
+                    state
+                        .switch_address
+                        .map(|address| address.to_string())
+                        .unwrap_or_default()
+                );
+            }
+            (snapshot, connection_state, other)
+        };
+        if other.is_some() {
             // 待ち受けを塞がないよう、RETRY_INTERVAL を待たずに切る。bluetoothd に問い合わせられないときも切り、作り直すのは
             // 問い合わせられるようになってから (下の再接続の経路) にする
-            warn!(
-                "{other} connected instead of {}; disconnecting it",
-                state
-                    .switch_address
-                    .map(|address| address.to_string())
-                    .unwrap_or_default()
-            );
-            state.detach();
-            let bonded = match state.switch_address {
-                Some(target) => self.has_link_key(state, target)?,
+            self.detach();
+            let target = lock(&self.state).switch_address;
+            let bonded = match target {
+                Some(target) => self.has_link_key(target)?,
                 None => false,
             };
-            return self.attach(state, session_target(state.switch_address, bonded));
+            return self.attach(session_target(target, bonded));
         }
-        self.retry_connection(state, snapshot.as_ref(), connection_state, now)
+        self.retry_connection(snapshot.as_ref(), connection_state, now)
     }
 
     fn retry_connection(
         &self,
-        state: &mut State,
         snapshot: Option<&Snapshot>,
         connection_state: ConnectionState,
         now: Duration,
     ) -> Result<(), AdapterUnavailableError> {
-        if state.mode == ConnectionMode::Stopped || now < state.next_retry {
-            return Ok(());
-        }
-        // 待ち受けに接続した Switch と handshake をしている間は、作り直して切らない。終わらなければ session が期限で止まる
-        if snapshot.is_some_and(|snapshot| snapshot.state.phase == SessionPhase::Handshaking) {
-            return Ok(());
-        }
-        if state.mode == ConnectionMode::Pairing {
+        let target = {
+            let mut state = lock(&self.state);
+            if state.mode == ConnectionMode::Stopped || now < state.next_retry {
+                return Ok(());
+            }
+            // 待ち受けに接続した Switch と handshake をしている間は、作り直して切らない。終わらなければ session が期限で止まる
+            if snapshot.is_some_and(|snapshot| snapshot.state.phase == SessionPhase::Handshaking) {
+                return Ok(());
+            }
+            if state.mode == ConnectionMode::Pairing {
+                None
+            } else {
+                // 試行に失敗して待ち受けに移ったばかりなら、本体からの接続を受けられるよう、作り直す間隔の下限が過ぎるまで
+                // 作り直さない。試行に時間がかかると、作ったときから数えた次の試行の時刻を、待ち受けに移る前に過ぎている
+                let just_started_listening = connection_state == ConnectionState::Connecting
+                    && now.saturating_sub(state.observed_since) < MIN_RETRY_INTERVAL;
+                let still_reconnecting = connection_state == ConnectionState::Reconnecting
+                    && now.saturating_sub(state.observed_since) < RECONNECTING_TIMEOUT;
+                let Some(target) = state.switch_address else {
+                    return Ok(());
+                };
+                if just_started_listening || still_reconnecting {
+                    return Ok(());
+                }
+                // bluetoothd に問い合わせられないときも、次に試すのは retry_interval の後にする
+                state.next_retry = now.saturating_add(state.retry_interval);
+                Some(target)
+            }
+        };
+        let Some(target) = target else {
             if connection_state != ConnectionState::Connecting {
                 info!("waiting for a Switch to pair");
-                self.attach(state, SessionTarget::AnySwitch)?;
+                self.attach(SessionTarget::AnySwitch)?;
             }
             return Ok(());
-        }
-        // 試行に失敗して待ち受けに移ったばかりなら、本体からの接続を受けられるよう、作り直す間隔の下限が過ぎるまで作り直さない。
-        // 試行に時間がかかると、作ったときから数えた次の試行の時刻を、待ち受けに移る前に過ぎている
-        let just_started_listening = connection_state == ConnectionState::Connecting
-            && now.saturating_sub(state.observed_since) < MIN_RETRY_INTERVAL;
-        let still_reconnecting = connection_state == ConnectionState::Reconnecting
-            && now.saturating_sub(state.observed_since) < RECONNECTING_TIMEOUT;
-        let Some(target) = state.switch_address else {
-            return Ok(());
         };
-        if just_started_listening || still_reconnecting {
-            return Ok(());
-        }
-        // bluetoothd に問い合わせられないときも、次に試すのは retry_interval の後にする
-        state.next_retry = now.saturating_add(state.retry_interval);
-        let bonded = self.has_link_key(state, target)?;
-        // bluetoothd の応答を待つ間に session の状態が変わった (Switch が接続した等) ときは、作り直さずに、次の周期で
-        // 変わった後の状態から決め直す
-        if state.refresh().0.as_ref() != snapshot {
-            state.next_retry = now;
-            return Ok(());
+        let bonded = self.has_link_key(target)?;
+        {
+            let mut state = lock(&self.state);
+            // bluetoothd の応答を待つ間に session の状態が変わった (Switch が接続した等) ときは、作り直さずに、次の周期で
+            // 変わった後の状態から決め直す
+            if state.refresh().0.as_ref() != snapshot {
+                state.next_retry = now;
+                return Ok(());
+            }
         }
         if bonded {
             info!("reconnecting to {target}");
-            self.attach(state, SessionTarget::Reconnect(target))?;
+            self.attach(SessionTarget::Reconnect(target))?;
         } else if connection_state != ConnectionState::Connecting {
             // link key が無い相手には、こちらから接続しても認証できないので、待ち受けを作って本体からの再接続を待つ。
             // 待ち受け (connecting) の間は、作り直すと本体からの接続を受けられない時間ができるので、そのまま続ける。
             info!("waiting for {target} to reconnect");
-            self.attach(state, SessionTarget::Listen(target))?;
+            self.attach(SessionTarget::Listen(target))?;
         }
         Ok(())
     }
@@ -768,7 +844,12 @@ impl State {
     /// 作り直す前にも呼び、ペアリングで接続した Switch を失わない。
     fn refresh(&mut self) -> (Option<Snapshot>, ConnectionState) {
         let Some((index, session)) = &self.session else {
-            return (None, ConnectionState::Disconnected);
+            let connection_state = if self.attaching {
+                ConnectionState::Initializing
+            } else {
+                ConnectionState::Disconnected
+            };
+            return (None, connection_state);
         };
         let snapshot = Snapshot {
             index: *index,
@@ -844,12 +925,6 @@ impl State {
             .get(&address)
             .filter(|paired| paired.adapter_address == adapter_address)
             .map(|paired| paired.key.clone())
-    }
-
-    fn detach(&mut self) {
-        if let Some((_, session)) = self.session.take() {
-            session.stop();
-        }
     }
 
     fn save_target(&mut self) {
