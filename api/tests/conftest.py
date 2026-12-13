@@ -7,12 +7,12 @@ Bluetooth の向こう側の偽物は support.py にある。
 
 import asyncio
 import os
-import socket
 import tempfile
 import threading
 from collections.abc import Generator
 from contextlib import AbstractContextManager, contextmanager
 from pathlib import Path
+from typing import NoReturn
 
 import dbus
 import hypothesis
@@ -23,7 +23,6 @@ import switch2_controller_api.mgmt
 from switch2_controller_api.main import app
 from switch2_controller_api.settings import Settings, settings
 from tests.support import (
-    NOTIFY_SOCKET_NAME,
     PAIRED_SWITCH,
     ApiClient,
     Clock,
@@ -31,6 +30,7 @@ from tests.support import (
     FakeLinkKeyEvents,
     FakeManagement,
     FakeNuxbt,
+    FakeSystemd,
     StartApi,
     StartConnectedApi,
     StartFreshApi,
@@ -46,39 +46,48 @@ from tests.support import (
 hypothesis.settings.register_profile("default", deadline=None, print_blob=True)
 
 
+class _ApiExited(BaseException):
+    """API の process の終了を試みた thread を終える。API のコードの except Exception に捕まらないよう BaseException にする。"""
+
+
 @pytest.fixture(autouse=True)
 def exits(monkeypatch: pytest.MonkeyPatch) -> Generator[list[int]]:
     """
     API の process の終了 (``os._exit``) の終了コード。
 
-    API はテストと同じ process で動くので、終了する代わりに終了コードを記録し、終了しようとした thread をテストの終わりまで
-    止めておく。終了コードが残ったテストは失敗にする (終了を確かめるテストは、確かめた後に消す)。
+    API はテストと同じ process で動くので、終了する代わりに終了コードを記録し、本物の終了と同じく、終了しようとした thread
+    に続きを実行させない (``_ApiExited`` で thread を終える)。終了コードが残ったテストは失敗にする (終了を確かめるテストは、
+    確かめた後に消す)。
     """
     codes: list[int] = []
-    test_finished = threading.Event()
 
-    def record_exit(code: int) -> None:
+    def record_exit(code: int) -> NoReturn:
         codes.append(code)
-        test_finished.wait()
+        raise _ApiExited(code)
+
+    handle_thread_exception = threading.excepthook
+
+    def ignore_api_exit(args: threading.ExceptHookArgs) -> None:
+        # 終了で thread が終わったことは、処理されなかった例外として報告しない
+        if not isinstance(args.exc_value, _ApiExited):
+            handle_thread_exception(args)
 
     monkeypatch.setattr(os, "_exit", record_exit)
+    monkeypatch.setattr(threading, "excepthook", ignore_api_exit)
     yield codes
-    test_finished.set()
     assert codes == [], "the API exited; see the captured log for the reason"
 
 
 @pytest.fixture
-def notify_socket(
+def systemd(
     *, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> Generator[socket.socket]:
-    """systemd が service に渡す通知の socket (環境変数 NOTIFY_SOCKET) の、systemd の側。"""
-    path = tmp_path / NOTIFY_SOCKET_NAME
-    with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as receiver:
-        receiver.bind(str(path))
-        # 届いた通知だけを、待たずに読む
-        receiver.settimeout(0)
-        monkeypatch.setenv("NOTIFY_SOCKET", str(path))
-        yield receiver
+) -> Generator[FakeSystemd]:
+    """API に通知の socket (環境変数 NOTIFY_SOCKET) を渡した systemd。"""
+    path = tmp_path / "notify"
+    fake = FakeSystemd(path)
+    monkeypatch.setenv("NOTIFY_SOCKET", str(path))
+    yield fake
+    fake.close()
 
 
 @pytest.fixture
@@ -131,9 +140,17 @@ def state_directory(tmp_path: Path) -> Path:
 
 @pytest.fixture
 def api(
-    *, monkeypatch: pytest.MonkeyPatch, switches: Switches, api_settings: None
+    *,
+    monkeypatch: pytest.MonkeyPatch,
+    switches: Switches,
+    api_settings: None,
+    systemd: FakeSystemd,
 ) -> StartApi:
-    """API を起動する context manager を返す。キーワード引数で設定を変える。続けて 2 回使うと、API が起動し直したときを確かめられる。"""
+    """
+    API を起動する context manager を返す。キーワード引数で設定を変える。続けて 2 回使うと、API が起動し直したときを確かめられる。
+
+    API は本番と同じく systemd の下で動き、``systemd`` は API が止まるまで通知を受け取る。
+    """
 
     def start(**setting_values: object) -> AbstractContextManager[ApiClient]:
         return _running_api(monkeypatch, **setting_values)
@@ -174,7 +191,12 @@ def _pair_with_switch_2(client: ApiClient, *, switches: Switches) -> None:
 
 @contextmanager
 def _fresh_api(**setting_values: object) -> Generator[tuple[ApiClient, Switches]]:
-    """新しい偽物・既定の設定・state directory で API を起動する。キーワード引数で設定を変える。"""
+    """
+    新しい偽物・既定の設定・state directory で API を起動する。キーワード引数で設定を変える。
+
+    ``api`` と違い systemd の下では動かさない。確かめるのは入力の検査で systemd への通知は関わらず、入力ごとに偽の systemd を
+    起動して止めると、その時間がテストの大半を占める。
+    """
     with (
         pytest.MonkeyPatch.context() as monkeypatch,
         tempfile.TemporaryDirectory() as state_directory,

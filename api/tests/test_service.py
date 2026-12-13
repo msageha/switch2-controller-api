@@ -6,7 +6,6 @@ systemd の service として動かす API (README「デプロイ」): uvicorn �
 import asyncio
 import socket
 from collections.abc import Callable
-from pathlib import Path
 
 import httpx
 import pytest
@@ -14,16 +13,14 @@ import uvicorn
 
 from switch2_controller_api.main import app
 from tests.support import (
-    NOTIFY_SOCKET_NAME,
     PAIRED_SWITCH,
     RETRY_INTERVAL,
     FakeNuxbt,
     FakeProcess,
     FakeSharedState,
+    FakeSystemd,
     StartApi,
     Switches,
-    pass_one_check,
-    received_notifications,
     wait_until,
 )
 
@@ -49,30 +46,30 @@ async def _get_from_uvicorn(*paths: str) -> list[httpx.Response]:
 
 
 def test_api_started_by_uvicorn_tells_systemd_it_is_ready_and_answers_requests(
-    *, switches: Switches, api_settings: None, notify_socket: socket.socket
+    *, switches: Switches, api_settings: None, systemd: FakeSystemd
 ) -> None:
     health, status = asyncio.run(_get_from_uvicorn("/api/health", "/api/status"))
-    assert b"READY=1" in received_notifications(notify_socket)
+    assert b"READY=1" in systemd.take_notifications()
     assert health.status_code == 200
     assert status.status_code == 200
 
 
 def test_api_whose_agent_exits_before_registering_with_bluez_does_not_start(
-    *, api: StartApi, switches: Switches, notify_socket: socket.socket
+    *, api: StartApi, switches: Switches, systemd: FakeSystemd
 ) -> None:
     switches.agent_exits_before_registering = True
     with pytest.raises(Exception, match="agent"), api():
         pass
-    assert b"READY=1" not in received_notifications(notify_socket)
+    assert b"READY=1" not in systemd.take_notifications()
 
 
 def test_api_keeps_telling_the_systemd_watchdog_that_it_is_alive(
-    *, api: StartApi, switches: Switches, notify_socket: socket.socket
+    *, api: StartApi, switches: Switches, systemd: FakeSystemd
 ) -> None:
     notifications: list[bytes] = []
 
     def notified_twice() -> bool:
-        notifications.extend(received_notifications(notify_socket))
+        notifications.extend(systemd.take_notifications())
         return notifications.count(b"WATCHDOG=1") >= 2
 
     with api():
@@ -102,14 +99,21 @@ def test_api_exits_with_an_error_when_a_nuxbt_process_exits(
 
 
 def test_reconnecting_continues_while_systemd_does_not_take_notifications(
-    *, api: StartApi, switches: Switches, notify_socket: socket.socket, tmp_path: Path
+    *,
+    api: StartApi,
+    switches: Switches,
+    systemd: FakeSystemd,
 ) -> None:
-    with api(switch_address=PAIRED_SWITCH):
-        wait_until(lambda: switches.created == [None])
-        # 通知の socket が無くなり、Controller は次の周期に watchdog への通知を送れない
-        notify_socket.close()
-        (tmp_path / NOTIFY_SOCKET_NAME).unlink()
-        pass_one_check()
+    def recreate_crashed_controller() -> None:
+        created = len(switches.created)
         switches.crash("RuntimeError: cannot create a Bluetooth socket")
         switches.clock.advance(RETRY_INTERVAL)
-        wait_until(lambda: switches.created == [None, None])
+        wait_until(lambda: len(switches.created) == created + 1)
+
+    with api(switch_address=PAIRED_SWITCH):
+        wait_until(lambda: switches.created == [None])
+        # 通知の socket が無くなり、Controller は周期ごとの watchdog への通知を送れない
+        systemd.close()
+        recreate_crashed_controller()
+        # 2 回目は、1 回目に作り直した周期が通知に失敗した後の周期で作り直す
+        recreate_crashed_controller()
