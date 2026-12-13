@@ -19,7 +19,10 @@ from switch2_controller_api.macro import (
     press_macro,
     stick_macro,
 )
-from switch2_controller_api.settings import BLUETOOTH_ADDRESS_PATTERN
+from switch2_controller_api.settings import (
+    BLUETOOTH_ADDRESS_PATTERN,
+    MIN_RETRY_INTERVAL,
+)
 
 
 def _controller(request: Request) -> Controller:
@@ -43,7 +46,9 @@ class BluetoothStatusResponse(BaseModel):
     switch_bonded: bool | None = Field(
         description=(
             "再接続の対象の link key を、この API か BlueZ が保存しているか。true なら、切断の後に nuxbt の再接続 (最大 2 回) が"
-            "失敗しても、RETRY_INTERVAL ごとにこちらから再接続を試す。false なら Switch からの接続を待ち受ける。"
+            f"失敗しても、こちらから再接続を試し続ける (失敗した直後は {MIN_RETRY_INTERVAL:.0f} 秒の間隔から始め、続けて失敗する"
+            f"たびに倍にして RETRY_INTERVAL まで延ばし、接続するか /api/reconnect を受けると {MIN_RETRY_INTERVAL:.0f} 秒から"
+            "数え直す)。false なら Switch からの接続を待ち受ける。"
             "Switch 2 はペアリングで No Bonding を指定するので BlueZ は link key を保存しないが、この API はペアリングで決まった key を"
             "保存する。対象が無いときは null"
         )
@@ -206,7 +211,7 @@ def pair(controller: ControllerDep) -> StatusResponse:
     tags=["connection"],
     response_description=(
         "再接続か待ち受けの今の状態。作る途中で controller の process が終わったときは state が crashed で、error に理由がある"
-        " (RETRY_INTERVAL ごとに作り直す)"
+        " (RETRY_INTERVAL 秒以内に作り直す)"
     ),
     responses={
         409: {

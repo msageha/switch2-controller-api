@@ -43,7 +43,10 @@ from switch2_controller_api.nuxbt_patches import (
     input_for_connection,
     process_exited,
 )
-from switch2_controller_api.settings import BLUETOOTH_ADDRESS_PATTERN
+from switch2_controller_api.settings import (
+    BLUETOOTH_ADDRESS_PATTERN,
+    MIN_RETRY_INTERVAL,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -271,8 +274,9 @@ class Controller:
 
     再接続の対象は、ペアリングで接続した Switch か、``reconnect`` で渡した address。
     ペアリングで決まった link key を kernel から受け取って残す (Switch 2 はペアリングで No Bonding を指定するので、kernel は
-    接続が切れると key を消し、BlueZ も保存しない)。対象の key をこの API か BlueZ が持つときは、こちらから一定の間隔で
-    再接続を試す。key が無いときは、こちらから接続しても認証できないので、待ち受けを続けて本体からの再接続・再ペアリングを待つ。
+    接続が切れると key を消し、BlueZ も保存しない)。対象の key をこの API か BlueZ が持つときは、こちらから再接続を試し続ける
+    (失敗した直後は短い間隔で試し直し、続けて失敗するたびに retry_interval まで延ばす)。key が無いときは、こちらから接続しても
+    認証できないので、待ち受けを続けて本体からの再接続・再ペアリングを待つ。
     ``state_directory`` を渡すと、再接続の対象と mode と、対象の link key をそこに残し、次に作ったときに使う。
     ``switch_address`` は、残した対象が無いとき (最初の起動等) の対象にする。
 
@@ -342,6 +346,10 @@ class Controller:
         self._mode = ConnectionMode.RECONNECT if saved is None else saved.mode
         self._retry_interval = retry_interval
         self._next_retry = 0.0
+        # こちらからの次の再接続の試行が失敗したときに、その次の試行までに待つ秒数。試行の成否は時間帯で大きく変わり、続けて
+        # 試すと通ることがあるので、失敗の直後は作り直す間隔の下限から試し直し、続けて失敗するたびに倍にして retry_interval まで
+        # 延ばす
+        self._reconnect_retry_interval = MIN_RETRY_INTERVAL
         self._error: str | None = None
         # 送った順の、完了を確かめていない入力と、それを送った接続 (controller の index と接続の番号)。
         # controller の process は、切断と作り直しで積んだ入力を捨てる
@@ -418,6 +426,8 @@ class Controller:
             self._switch_address = address
             self._mode = ConnectionMode.RECONNECT
             self._save_target()
+            # 接続し直すよう頼まれたときは、それまでに失敗が続いていても、失敗の直後から早く試し直す
+            self._reconnect_retry_interval = MIN_RETRY_INTERVAL
             self._attach(reconnect_address=address if bonded else None)
 
     def disconnect(self) -> None:
@@ -574,9 +584,10 @@ class Controller:
             self._switch_address = paired
             self._mode = ConnectionMode.RECONNECT
         state = _connection_state(details, target=self._switch_address)
-        # 失敗の理由は、作り直した後も接続するまで残す
+        # 失敗の理由は作り直した後も接続するまで残し、再接続の試行の間隔は接続するまで延ばし続ける
         if state is ConnectionState.CONNECTED:
             self._error = None
+            self._reconnect_retry_interval = MIN_RETRY_INTERVAL
         elif state is ConnectionState.CRASHED:
             self._error = _crash_reason(details)
         return _Snapshot(self._index, details), state
@@ -605,6 +616,8 @@ class Controller:
 
     def _attach(self, *, reconnect_address: str | None) -> None:
         self._detach()
+        # 待ち受けと、作り終えられなかったとき (アダプタを使えない等) は、RETRY_INTERVAL の後に作り直す
+        retry_interval = self._retry_interval
         try:
             adapter = self._adapter = find_adapter()
             if (target := self._switch_address) is not None:
@@ -624,13 +637,18 @@ class Controller:
                 adapter_path=adapter.path,
                 reconnect_address=reconnect_address,
             )
+            if reconnect_address is not None:
+                retry_interval = self._reconnect_retry_interval
+                self._reconnect_retry_interval = min(
+                    retry_interval * 2, self._retry_interval
+                )
         except AdapterUnavailableError as e:
             self._error = str(e)
             raise
         finally:
-            # 次に作り直すのは、作り終えてから RETRY_INTERVAL の後。作成に長くかかっても (bluetoothd が応答しない等)、
+            # 次に作り直すのは、作り終えてから retry_interval の後。作成に長くかかっても (bluetoothd が応答しない等)、
             # 作り直しの間に要求が lock を取れる時間を残す
-            self._next_retry = time.monotonic() + self._retry_interval
+            self._next_retry = time.monotonic() + retry_interval
 
     def _detach(self) -> None:
         if self._index is None:
@@ -766,9 +784,19 @@ class Controller:
                 logger.info("waiting for a Switch to pair")
                 self._attach(reconnect_address=None)
             return
-        if self._switch_address is None or (
-            state is ConnectionState.RECONNECTING
-            and now - self._observed_since < _RECONNECTING_TIMEOUT
+        # 試行に失敗して待ち受けに移ったばかりなら、本体からの接続を受けられるよう、作り直す間隔の下限が過ぎるまで作り直さない。
+        # 試行に時間がかかると、作ったときから数えた次の試行の時刻を、待ち受けに移る前に過ぎている
+        just_started_listening = (
+            state is ConnectionState.CONNECTING
+            and now - self._observed_since < MIN_RETRY_INTERVAL
+        )
+        if (
+            self._switch_address is None
+            or just_started_listening
+            or (
+                state is ConnectionState.RECONNECTING
+                and now - self._observed_since < _RECONNECTING_TIMEOUT
+            )
         ):
             return
         # bluetoothd に問い合わせられないときも、次に試すのは retry_interval の後にする

@@ -304,7 +304,7 @@ def test_controller_process_killed_by_a_signal_is_crashed_and_created_again(
     wait_until(lambda: switches.created == [None, None])
 
 
-def test_bonded_switch_that_does_not_answer_is_reconnected_to_every_retry_interval(
+def test_bonded_switch_that_does_not_answer_is_reconnected_to_again(
     *, api: StartApi, switches: Switches
 ) -> None:
     switches.devices[BONDED_SWITCH] = BONDED
