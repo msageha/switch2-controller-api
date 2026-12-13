@@ -528,13 +528,11 @@ impl<'a> Server<'a> {
                 Err(failure) => return Err(failure),
             }
         }
-        debug!("waiting for any Switch to connect");
+        debug!("waiting for {address} to connect again");
+        // 待ち受けは再接続の対象 (この session が接続した Switch) だけを受け付け、ほかの Switch は handshake の前に切る
         let (connection, peer) = self.connect()?;
-        // 待ち受けに戻って接続し直した Switch は、L と R を押すまで入力を受け付けない。再接続の対象と別の Switch は入力を送る
-        // 相手ではない (API が切る) ので押さない
-        if Some(peer) == self.target {
-            self.input.press_l_and_r();
-        }
+        // 待ち受けに戻って接続し直した Switch は、L と R を押すまで入力を受け付けない
+        self.input.press_l_and_r();
         self.switch_address = Some(peer);
         let player = self.protocol.player;
         self.shared.update(|state| {
