@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use tracing::{debug, error};
+use tracing::{debug, error, warn};
 use zbus::Variant;
 
 use crate::bluetooth::{
@@ -92,10 +92,12 @@ impl Session for SystemSession {
             .push(command);
     }
 
-    fn stop(self: Box<Self>) {
+    fn stop(self: Box<Self>) -> SessionState {
         self.shared.stop.store(true, Ordering::SeqCst);
         // socket と sleep の待ちは止める指示を 100 ms ごとに見る。D-Bus の呼び出しの途中なら、その応答か期限まで待つ
-        let _ = self.thread.join();
+        let Self { shared, thread } = *self;
+        let _ = thread.join();
+        shared.state.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
 }
 
@@ -282,6 +284,15 @@ impl<'a> Server<'a> {
         let watching = WatchingDevices::start(self.adapter.clone());
         let (itr, peer) = interrupt.accept(self.stop(), || Ok::<(), Failure>(()))??;
         drop(watching);
+        // 再接続の対象と別の Switch は入力を送る相手ではないので、handshake で待ち受けを塞がないよう、すぐに切る
+        if let Some(target) = self.target
+            && peer != target
+        {
+            warn!("{peer} connected instead of {target}; disconnecting it");
+            return Err(Failure::Connection(std::io::Error::other(format!(
+                "{peer} connected instead of {target}"
+            ))));
+        }
         self.shared.update(|state| state.phase = SessionPhase::Handshaking);
         let accepted_at = Instant::now();
         let expired = || {

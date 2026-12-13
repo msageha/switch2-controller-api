@@ -12,7 +12,7 @@ struct RunningStep {
     /// 入力を押している (送り続ける)
     active: bool,
     seconds: f64,
-    /// 始めた時刻。None なら、最初の周期で終える
+    /// 行の入力を最初に送れた時刻。送れるまでは None で、秒数を数え始めない
     started_at: Option<Instant>,
 }
 
@@ -23,8 +23,6 @@ pub struct InputQueue {
     /// 実行している macro の ID と、その残りの行
     current: Option<(String, VecDeque<Step>)>,
     step: Option<RunningStep>,
-    /// 最後に実行し終えた macro の ID。完了は macro ごとに 1 回だけ知らせる
-    reported_finished: Option<String>,
 }
 
 impl InputQueue {
@@ -71,7 +69,7 @@ impl InputQueue {
     pub fn start_cycle(&mut self) -> Option<ControllerInput> {
         if self.step.is_none() {
             // 実行している macro が終わってから次の macro を始める
-            if self.current.as_ref().is_none_or(|(_, steps)| steps.is_empty())
+            if self.current.is_none()
                 && let Some((id, input)) = self.waiting.pop_front()
             {
                 self.current = Some((id, input.steps().into()));
@@ -83,8 +81,7 @@ impl InputQueue {
                     input: controller_input(&step.inputs),
                     active: !step.inputs.is_empty(),
                     seconds: step.seconds,
-                    // macro の展開に時間がかかっても行の秒数を削らないよう、展開した後から数える
-                    started_at: Some(Instant::now()),
+                    started_at: None,
                 });
             }
         }
@@ -94,24 +91,16 @@ impl InputQueue {
     /// [`Self::start_cycle`] の入力を Switch へ送った後に呼び、書いた秒数を過ぎた行を終える。この周期で実行し終えた macro が
     /// あれば、その ID を返す。
     pub fn finish_cycle(&mut self) -> Option<String> {
-        let step = self.step.as_ref()?;
-        let elapsed = step
-            .started_at
-            .map_or(f64::INFINITY, |started_at| started_at.elapsed().as_secs_f64());
-        // 0 秒の行は、時計の分解能によらず始めた周期で終える
-        if step.seconds == 0.0 || elapsed > step.seconds {
+        let step = self.step.as_mut()?;
+        // 秒数は、行の入力を最初に送れた周期から数える (送れない周期が続いても、押す時間を削らない)
+        let started_at = *step.started_at.get_or_insert_with(Instant::now);
+        // 0 秒の行は、時計の分解能によらず、送れた周期で終える
+        if step.seconds == 0.0 || started_at.elapsed().as_secs_f64() > step.seconds {
             self.step = None;
         }
-        // 実行し終えた macro の ID は、次の macro を始めるか捨てるまで残る
-        let finished = match &self.current {
-            Some((id, steps)) if steps.is_empty() && self.step.is_none() => Some(id),
-            _ => None,
-        };
-        if let Some(id) = finished
-            && self.reported_finished.as_ref() != Some(id)
-        {
-            self.reported_finished = Some(id.clone());
-            return Some(id.clone());
+        let macro_finished = self.step.is_none() && self.current.as_ref().is_some_and(|(_, steps)| steps.is_empty());
+        if macro_finished {
+            return self.current.take().map(|(id, _)| id);
         }
         None
     }

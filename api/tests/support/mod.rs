@@ -398,8 +398,9 @@ impl Session for FakeSessionHandle {
         self.switches.world().sent.push(command);
     }
 
-    fn stop(self: Box<Self>) {
+    fn stop(self: Box<Self>) -> SessionState {
         self.switches.world().sessions[self.index].stopped = true;
+        self.state()
     }
 }
 

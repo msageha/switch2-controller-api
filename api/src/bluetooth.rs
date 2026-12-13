@@ -296,8 +296,8 @@ pub trait Session: Send {
 
     fn send(&self, command: SessionCommand);
 
-    /// session を終え、終わるまで待つ。
-    fn stop(self: Box<Self>);
+    /// session を終え、終わるまで待つ。終わったときの状態を返す。
+    fn stop(self: Box<Self>) -> SessionState;
 }
 
 /// kernel の link key の変化を、起きた順に返す。
