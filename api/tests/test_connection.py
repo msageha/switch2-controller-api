@@ -1,6 +1,5 @@
 """Switch との接続 (README「接続」): ペアリング・再接続・切断・接続状態と、API が起動し直したときの再接続の対象。"""
 
-import socket
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -14,9 +13,9 @@ from tests.support import (
     PAIRED_SWITCH,
     RETRY_INTERVAL,
     ApiClient,
+    FakeSystemd,
     StartApi,
     Switches,
-    pass_one_check,
     status,
     wait_for_one_check,
     wait_until,
@@ -30,10 +29,10 @@ HANDSHAKE_TIMED_OUT = (
 
 
 def test_api_without_a_target_does_not_connect_until_paired(
-    *, api: StartApi, switches: Switches
+    *, api: StartApi, switches: Switches, systemd: FakeSystemd
 ) -> None:
     with api() as client:
-        pass_one_check()
+        wait_for_one_check(systemd)
         body = status(client)
     assert body["state"] == "disconnected"
     assert body["mode"] == "reconnect"
@@ -150,12 +149,12 @@ def test_pairing_listener_that_stops_is_created_again(
 
 
 def test_pairing_listener_is_kept_while_waiting(
-    *, api: StartApi, switches: Switches
+    *, api: StartApi, switches: Switches, systemd: FakeSystemd
 ) -> None:
     with api() as client:
         client.post("/api/pair")
         switches.clock.advance(RETRY_INTERVAL)
-        pass_one_check()
+        wait_for_one_check(systemd)
     assert switches.created == [None]
 
 
@@ -274,12 +273,14 @@ def test_reconnect_that_cannot_create_the_controller_returns_503_and_keeps_tryin
 
 
 def test_listener_for_a_switch_without_link_key_is_kept_while_waiting(
-    *, api: StartApi, switches: Switches
+    *, api: StartApi, switches: Switches, systemd: FakeSystemd
 ) -> None:
     with api(switch_address=PAIRED_SWITCH):
         wait_until(lambda: switches.created == [None])
+        # 待ち受けに移ってからの時間を API が数え始めてから、時計を進める
+        wait_for_one_check(systemd)
         switches.clock.advance(RETRY_INTERVAL)
-        pass_one_check()
+        wait_for_one_check(systemd)
     assert switches.created == [None]
 
 
@@ -313,7 +314,7 @@ class _Reconnecting:
 
     client: ApiClient
     switches: Switches
-    notify_socket: socket.socket
+    systemd: FakeSystemd
     # 確かめた試行の回数。次の試行の時刻の前に作られた controller の数をこれと比べ、待ち受けに移った直後のような予定外の試行も
     # 失敗にする
     attempts: int = 0
@@ -328,23 +329,23 @@ class _Reconnecting:
     def listen(self) -> None:
         """今の controller が Switch からの接続の待ち受けに移り (こちらからの試行が失敗した等)、API がそれを見るまで待つ。"""
         self.switches.listen()
-        wait_for_one_check(self.notify_socket)
+        wait_for_one_check(self.systemd)
 
     def assert_next_attempt_after(self, seconds: float) -> None:
         """時計を進めると、``seconds`` 秒が過ぎたときに初めて次の試行を始めることを確かめる。"""
         self.switches.clock.advance(seconds - 1)
-        wait_for_one_check(self.notify_socket)
+        wait_for_one_check(self.systemd)
         assert len(self.switches.created) == self.attempts
         self.switches.clock.advance(1)
         self.wait_for_attempt(self.attempts + 1)
 
 
 def test_bonded_switch_that_does_not_answer_is_reconnected_to_at_intervals_doubling_up_to_retry_interval(
-    *, api: StartApi, switches: Switches, notify_socket: socket.socket
+    *, api: StartApi, switches: Switches, systemd: FakeSystemd
 ) -> None:
     switches.devices[BONDED_SWITCH] = BONDED
     with api(switch_address=BONDED_SWITCH, retry_interval=45) as client:
-        reconnecting = _Reconnecting(client, switches, notify_socket)
+        reconnecting = _Reconnecting(client, switches, systemd)
         reconnecting.wait_for_attempt(1)
         for seconds in (10, 20, 40, 45, 45):
             reconnecting.listen()
@@ -352,16 +353,16 @@ def test_bonded_switch_that_does_not_answer_is_reconnected_to_at_intervals_doubl
 
 
 def test_reconnect_interval_starts_again_from_10_seconds_once_the_switch_connects(
-    *, api: StartApi, switches: Switches, notify_socket: socket.socket
+    *, api: StartApi, switches: Switches, systemd: FakeSystemd
 ) -> None:
     switches.devices[BONDED_SWITCH] = BONDED
     with api(switch_address=BONDED_SWITCH) as client:
-        reconnecting = _Reconnecting(client, switches, notify_socket)
+        reconnecting = _Reconnecting(client, switches, systemd)
         reconnecting.wait_for_attempt(1)
         reconnecting.listen()
         reconnecting.assert_next_attempt_after(10)
         switches.connect(BONDED_SWITCH)
-        wait_for_one_check(notify_socket)
+        wait_for_one_check(systemd)
         # 接続が切れ、nuxbt の再接続も失敗した後の最初の試行。その時刻は README が定めていないので確かめない
         reconnecting.listen()
         switches.clock.advance(RETRY_INTERVAL)
@@ -372,11 +373,11 @@ def test_reconnect_interval_starts_again_from_10_seconds_once_the_switch_connect
 
 
 def test_reconnect_interval_starts_again_from_10_seconds_after_api_reconnect(
-    *, api: StartApi, switches: Switches, notify_socket: socket.socket
+    *, api: StartApi, switches: Switches, systemd: FakeSystemd
 ) -> None:
     switches.devices[BONDED_SWITCH] = BONDED
     with api(switch_address=BONDED_SWITCH) as client:
-        reconnecting = _Reconnecting(client, switches, notify_socket)
+        reconnecting = _Reconnecting(client, switches, systemd)
         reconnecting.wait_for_attempt(1)
         reconnecting.listen()
         reconnecting.assert_next_attempt_after(10)
@@ -388,15 +389,15 @@ def test_reconnect_interval_starts_again_from_10_seconds_after_api_reconnect(
 
 
 def test_listener_opened_after_a_long_reconnect_fails_is_kept_for_10_seconds(
-    *, api: StartApi, switches: Switches, notify_socket: socket.socket
+    *, api: StartApi, switches: Switches, systemd: FakeSystemd
 ) -> None:
     switches.devices[BONDED_SWITCH] = BONDED
     with api(switch_address=BONDED_SWITCH) as client:
-        reconnecting = _Reconnecting(client, switches, notify_socket)
+        reconnecting = _Reconnecting(client, switches, systemd)
         reconnecting.wait_for_attempt(1)
         # 次の試行の時刻 (作ってから 10 秒後) を過ぎてから、試行が失敗して待ち受けに移る
         switches.clock.advance(30)
-        wait_for_one_check(notify_socket)
+        wait_for_one_check(systemd)
         assert len(switches.created) == 1
         reconnecting.listen()
         reconnecting.assert_next_attempt_after(10)
@@ -418,7 +419,7 @@ def test_reconnecting_to_a_bonded_switch_that_does_not_finish_is_started_again(
 
 
 def test_disconnect_stops_connecting_but_keeps_the_target(
-    *, connected: ApiClient, switches: Switches
+    *, connected: ApiClient, switches: Switches, systemd: FakeSystemd
 ) -> None:
     response = connected.post("/api/disconnect")
     assert response.status_code == 200
@@ -426,7 +427,7 @@ def test_disconnect_stops_connecting_but_keeps_the_target(
     assert response.json()["mode"] == "stopped"
     assert response.json()["switch_address"] == PAIRED_SWITCH
     switches.clock.advance(RETRY_INTERVAL)
-    pass_one_check()
+    wait_for_one_check(systemd)
     assert status(connected)["state"] == "disconnected"
     assert switches.created == [None]
 
@@ -473,7 +474,7 @@ def test_target_is_remembered_after_the_api_restarts(
 
 
 def test_pairing_stops_with_the_previous_target_when_the_api_restarts(
-    *, api: StartApi, switches: Switches
+    *, api: StartApi, switches: Switches, systemd: FakeSystemd
 ) -> None:
     with api(switch_address=PAIRED_SWITCH) as client:
         wait_until(lambda: switches.created == [None])
@@ -481,7 +482,7 @@ def test_pairing_stops_with_the_previous_target_when_the_api_restarts(
     # 前の対象は SWITCH_ADDRESS ではなく、残した file から読む
     with api(switch_address=None) as client:
         switches.clock.advance(RETRY_INTERVAL)
-        pass_one_check()
+        wait_for_one_check(systemd)
         body = status(client)
     assert body["mode"] == "stopped"
     assert body["switch_address"] == PAIRED_SWITCH
@@ -516,7 +517,7 @@ def test_switch_that_connects_right_before_the_api_stops_is_remembered(
 
 
 def test_disconnect_is_remembered_after_the_api_restarts(
-    *, api: StartApi, switches: Switches
+    *, api: StartApi, switches: Switches, systemd: FakeSystemd
 ) -> None:
     with api() as client:
         client.post("/api/pair")
@@ -525,7 +526,7 @@ def test_disconnect_is_remembered_after_the_api_restarts(
         client.post("/api/disconnect")
     with api() as client:
         switches.clock.advance(RETRY_INTERVAL)
-        pass_one_check()
+        wait_for_one_check(systemd)
         body = status(client)
     assert body["mode"] == "stopped"
     assert body["switch_address"] == OTHER_SWITCH
