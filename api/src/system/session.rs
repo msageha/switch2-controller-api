@@ -12,7 +12,9 @@ use std::time::{Duration, Instant};
 use tracing::{debug, error};
 use zbus::Variant;
 
-use crate::bluetooth::{Adapter, Address, Clock, Session, SessionCommand, SessionPhase, SessionState, SystemClock};
+use crate::bluetooth::{
+    Adapter, Address, Clock, Session, SessionCommand, SessionPhase, SessionState, SessionTarget, SystemClock,
+};
 use crate::input_macro::CYCLES_PER_SECOND;
 use crate::system::dbus::Bus;
 use crate::system::input::InputQueue;
@@ -63,7 +65,7 @@ pub struct SystemSession {
 }
 
 impl SystemSession {
-    pub fn start(adapter: Adapter, reconnect_address: Option<Address>) -> std::io::Result<Self> {
+    pub fn start(adapter: Adapter, target: SessionTarget) -> std::io::Result<Self> {
         let shared = Arc::new(Shared {
             state: Mutex::new(SessionState::initializing()),
             commands: Mutex::new(Vec::new()),
@@ -72,7 +74,7 @@ impl SystemSession {
         let thread_shared = Arc::clone(&shared);
         let thread = thread::Builder::new()
             .name("session".to_owned())
-            .spawn(move || run(&thread_shared, adapter, reconnect_address))?;
+            .spawn(move || run(&thread_shared, adapter, target))?;
         Ok(Self { shared, thread })
     }
 }
@@ -126,10 +128,8 @@ fn dbus_failure(action: &str) -> impl FnOnce(zbus::Error) -> Failure {
     move |error| Failure::Fatal(format!("cannot {action}: {error}"))
 }
 
-fn run(shared: &Arc<Shared>, adapter: Adapter, reconnect_address: Option<Address>) {
-    let result = catch_unwind(AssertUnwindSafe(|| {
-        Server::new(shared, adapter)?.run(reconnect_address)
-    }));
+fn run(shared: &Arc<Shared>, adapter: Adapter, target: SessionTarget) {
+    let result = catch_unwind(AssertUnwindSafe(|| Server::new(shared, adapter, target)?.run(target)));
     let reason = match result {
         Ok(Ok(()) | Err(Failure::Stopped)) => return,
         Ok(Err(Failure::Fatal(reason))) => reason,
@@ -155,11 +155,14 @@ struct Server<'a> {
     protocol: Protocol,
     input: InputQueue,
     connection: u64,
+    /// 再接続の対象。ペアリングの待ち受けでは、最初に接続した Switch
+    target: Option<Address>,
+    /// 最後に接続した Switch
     switch_address: Option<Address>,
 }
 
 impl<'a> Server<'a> {
-    fn new(shared: &'a Shared, adapter: Adapter) -> Result<Self, Failure> {
+    fn new(shared: &'a Shared, adapter: Adapter, target: SessionTarget) -> Result<Self, Failure> {
         let bus = Bus::system(DBUS_TIMEOUT).map_err(dbus_failure("connect to D-Bus"))?;
         Ok(Self {
             shared,
@@ -168,6 +171,10 @@ impl<'a> Server<'a> {
             bus,
             input: InputQueue::default(),
             connection: 0,
+            target: match target {
+                SessionTarget::AnySwitch => None,
+                SessionTarget::Listen(address) | SessionTarget::Reconnect(address) => Some(address),
+            },
             switch_address: None,
         })
     }
@@ -176,10 +183,10 @@ impl<'a> Server<'a> {
         &self.shared.stop
     }
 
-    fn run(mut self, reconnect_address: Option<Address>) -> Result<(), Failure> {
+    fn run(mut self, target: SessionTarget) -> Result<(), Failure> {
         self.setup()?;
-        let (connection, peer) = match reconnect_address {
-            Some(address) => match self.reconnect(address) {
+        let (connection, peer) = match target {
+            SessionTarget::Reconnect(address) => match self.reconnect(address) {
                 Ok(connection) => (connection, address),
                 Err(Failure::Connection(error)) => {
                     debug!("cannot reconnect to {address}: {error}");
@@ -187,8 +194,9 @@ impl<'a> Server<'a> {
                 }
                 Err(failure) => return Err(failure),
             },
-            None => self.connect()?,
+            SessionTarget::Listen(_) | SessionTarget::AnySwitch => self.connect()?,
         };
+        self.target.get_or_insert(peer);
         self.switch_address = Some(peer);
         let player = self.protocol.player;
         self.shared.update(|state| {
@@ -507,9 +515,12 @@ impl<'a> Server<'a> {
             }
         }
         debug!("waiting for any Switch to connect");
-        // 待ち受けに戻って接続し直した Switch は、L と R を押すまで入力を受け付けない
-        self.input.press_l_and_r();
         let (connection, peer) = self.connect()?;
+        // 待ち受けに戻って接続し直した Switch は、L と R を押すまで入力を受け付けない。再接続の対象と別の Switch は入力を送る
+        // 相手ではない (API が切る) ので押さない
+        if Some(peer) == self.target {
+            self.input.press_l_and_r();
+        }
         self.switch_address = Some(peer);
         let player = self.protocol.player;
         self.shared.update(|state| {

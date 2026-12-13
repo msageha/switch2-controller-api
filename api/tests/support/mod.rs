@@ -30,7 +30,7 @@ use serde_json::Value;
 use switch2_controller_api::app;
 use switch2_controller_api::bluetooth::{
     Adapter, Address, Bluetooth, BluezObjects, Clock, Device, LinkKey, LinkKeyEvent, LinkKeyEvents, Session,
-    SessionCommand, SessionPhase, SessionState,
+    SessionCommand, SessionPhase, SessionState, SessionTarget,
 };
 use switch2_controller_api::controller::{Controller, StartError};
 use switch2_controller_api::errors::AdapterUnavailableError;
@@ -331,12 +331,15 @@ impl Bluetooth for Switches {
         Ok(Box::new(NoLinkKeyEvents))
     }
 
-    fn start_session(&self, _adapter: &Adapter, reconnect_address: Option<Address>) -> io::Result<Box<dyn Session>> {
+    fn start_session(&self, _adapter: &Adapter, target: SessionTarget) -> io::Result<Box<dyn Session>> {
         let mut world = self.world();
-        world.created.push(reconnect_address);
+        world.created.push(match target {
+            SessionTarget::Reconnect(address) => Some(address),
+            SessionTarget::Listen(_) | SessionTarget::AnySwitch => None,
+        });
         let mut state = SessionState::initializing();
         // session は、再接続の相手があればこちらから接続し、無ければ待ち受ける
-        state.phase = if reconnect_address.is_some() {
+        state.phase = if matches!(target, SessionTarget::Reconnect(_)) {
             SessionPhase::Reconnecting
         } else {
             SessionPhase::Connecting

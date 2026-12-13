@@ -267,6 +267,17 @@ impl SessionState {
     }
 }
 
+/// session が接続する Switch。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SessionTarget {
+    /// どの Switch からの接続も待ち受ける (ペアリング)。最初に接続した Switch を対象とする
+    AnySwitch,
+    /// 対象の Switch からの接続を待ち受ける (待ち受けにはほかの Switch も接続できる)
+    Listen(Address),
+    /// 対象の Switch へこちらから接続し、できなければ待ち受ける
+    Reconnect(Address),
+}
+
 /// session に送る命令。どれも、命令を作ったときの接続の番号を持ち、session は番号の違う命令を捨てる (切断の前に作った
 /// 入力を、再接続の後に実行しない)。
 #[derive(Clone, Debug)]
@@ -335,13 +346,12 @@ pub trait Bluetooth: Send + Sync {
     /// 受け取るのに要る権限 (CAP_NET_ADMIN) が無いか、kernel の socket を開けない。
     fn link_key_events(&self) -> io::Result<Box<dyn LinkKeyEvents>>;
 
-    /// `adapter` で Pro Controller の session を始める。`reconnect_address` があればその Switch へこちらから接続し、
-    /// 無ければ (または接続できなければ) Switch からの接続を待ち受ける。session は initializing から始まる。
+    /// `adapter` で、`target` に接続する Pro Controller の session を始める。session は initializing から始まる。
     ///
     /// # Errors
     ///
     /// session の thread を作れない。
-    fn start_session(&self, adapter: &Adapter, reconnect_address: Option<Address>) -> io::Result<Box<dyn Session>>;
+    fn start_session(&self, adapter: &Adapter, target: SessionTarget) -> io::Result<Box<dyn Session>>;
 }
 
 /// 経過時間を測る時計。

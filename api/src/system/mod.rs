@@ -14,7 +14,7 @@ use std::io;
 use std::sync::OnceLock;
 use std::time::Duration;
 
-use crate::bluetooth::{Adapter, Address, Bluetooth, BluezObjects, LinkKey, LinkKeyEvents, Session};
+use crate::bluetooth::{Adapter, Address, Bluetooth, BluezObjects, LinkKey, LinkKeyEvents, Session, SessionTarget};
 use crate::errors::AdapterUnavailableError;
 use dbus::Bus;
 
@@ -65,10 +65,7 @@ impl Bluetooth for SystemBluetooth {
         Ok(Box::new(mgmt::ManagementEvents::open()?))
     }
 
-    fn start_session(&self, adapter: &Adapter, reconnect_address: Option<Address>) -> io::Result<Box<dyn Session>> {
-        Ok(Box::new(session::SystemSession::start(
-            adapter.clone(),
-            reconnect_address,
-        )?))
+    fn start_session(&self, adapter: &Adapter, target: SessionTarget) -> io::Result<Box<dyn Session>> {
+        Ok(Box::new(session::SystemSession::start(adapter.clone(), target)?))
     }
 }

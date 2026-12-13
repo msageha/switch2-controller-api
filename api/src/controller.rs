@@ -15,7 +15,7 @@ use utoipa::ToSchema;
 
 use crate::bluetooth::{
     Adapter, Address, Bluetooth, Clock, LinkKey, LinkKeyEvent, LinkKeyEvents, Session, SessionCommand, SessionPhase,
-    SessionState,
+    SessionState, SessionTarget,
 };
 use crate::bluez::{self, BluetoothStatus};
 use crate::errors::{AdapterUnavailableError, RequestError};
@@ -328,7 +328,7 @@ impl Controller {
         state.refresh();
         state.mode = ConnectionMode::Pairing;
         state.save_target();
-        self.attach(&mut state, None)?;
+        self.attach(&mut state, SessionTarget::AnySwitch)?;
         Ok(())
     }
 
@@ -362,7 +362,7 @@ impl Controller {
         state.save_target();
         // 接続し直すよう頼まれたときは、それまでに失敗が続いていても、失敗の直後から早く試し直す
         state.reconnect_retry_interval = MIN_RETRY_INTERVAL;
-        self.attach(&mut state, bonded.then_some(address))?;
+        self.attach(&mut state, session_target(Some(address), bonded))?;
         Ok(())
     }
 
@@ -526,13 +526,13 @@ impl Controller {
         bluez::is_bonded(self.bluetooth.as_ref(), address)
     }
 
-    fn attach(&self, state: &mut State, reconnect_address: Option<Address>) -> Result<(), AdapterUnavailableError> {
+    fn attach(&self, state: &mut State, target: SessionTarget) -> Result<(), AdapterUnavailableError> {
         state.detach();
         // 待ち受けと、作り終えられなかったとき (アダプタを使えない等) は、RETRY_INTERVAL の後に作り直す
         let mut retry_interval = state.retry_interval;
-        let result = self.create_session(state, reconnect_address);
+        let result = self.create_session(state, target);
         match &result {
-            Ok(()) if reconnect_address.is_some() => {
+            Ok(()) if matches!(target, SessionTarget::Reconnect(_)) => {
                 retry_interval = state.reconnect_retry_interval;
                 state.reconnect_retry_interval = retry_interval.saturating_mul(2).min(state.retry_interval);
             }
@@ -545,27 +545,23 @@ impl Controller {
         result
     }
 
-    fn create_session(
-        &self,
-        state: &mut State,
-        reconnect_address: Option<Address>,
-    ) -> Result<(), AdapterUnavailableError> {
+    fn create_session(&self, state: &mut State, target: SessionTarget) -> Result<(), AdapterUnavailableError> {
         let adapter = bluez::find_adapter(self.bluetooth.as_ref())?;
         state.adapter = Some(adapter.clone());
-        if let Some(target) = state.switch_address {
+        if let Some(address) = state.switch_address {
             // 前の接続 (ACL) が残っていると、Switch は張り直した HID の接続で handshake をせず、入力を受け付けない
-            self.bluetooth.disconnect(adapter.index(), target)?;
-            if reconnect_address.is_some() {
+            self.bluetooth.disconnect(adapter.index(), address)?;
+            if matches!(target, SessionTarget::Reconnect(_)) {
                 self.clock.sleep(DELAY_AFTER_DISCONNECT);
             }
             // Switch は、こちらからの接続にも待ち受けへの接続にも、覚えている key で認証を求める。kernel はペアリングした
             // 接続が切れると key を消し、bluetoothd は起動すると kernel の key の一覧を置き換えるので、残した key を戻す。
             // 前の接続を切る前に戻すと、その接続の後始末で kernel が消す
-            if let Some(key) = state.link_key_for(target, adapter.address) {
-                self.bluetooth.load_link_key(adapter.index(), target, &key)?;
+            if let Some(key) = state.link_key_for(address, adapter.address) {
+                self.bluetooth.load_link_key(adapter.index(), address, &key)?;
             }
         }
-        let session = match self.bluetooth.start_session(&adapter, reconnect_address) {
+        let session = match self.bluetooth.start_session(&adapter, target) {
             Ok(session) => session,
             Err(error) => fatal(&format!("cannot start a controller session: {error}")),
         };
@@ -703,7 +699,7 @@ impl Controller {
                 Some(target) => self.has_link_key(state, target)?,
                 None => false,
             };
-            return self.attach(state, state.switch_address.filter(|_| bonded));
+            return self.attach(state, session_target(state.switch_address, bonded));
         }
         self.retry_connection(state, connection_state, now)
     }
@@ -720,7 +716,7 @@ impl Controller {
         if state.mode == ConnectionMode::Pairing {
             if connection_state != ConnectionState::Connecting {
                 info!("waiting for a Switch to pair");
-                self.attach(state, None)?;
+                self.attach(state, SessionTarget::AnySwitch)?;
             }
             return Ok(());
         }
@@ -747,12 +743,12 @@ impl Controller {
         }
         if bonded {
             info!("reconnecting to {target}");
-            self.attach(state, Some(target))?;
+            self.attach(state, SessionTarget::Reconnect(target))?;
         } else if connection_state != ConnectionState::Connecting {
             // link key が無い相手には、こちらから接続しても認証できないので、待ち受けを作って本体からの再接続を待つ。
             // 待ち受け (connecting) の間は、作り直すと本体からの接続を受けられない時間ができるので、そのまま続ける。
             info!("waiting for {target} to reconnect");
-            self.attach(state, None)?;
+            self.attach(state, SessionTarget::Listen(target))?;
         }
         Ok(())
     }
@@ -867,6 +863,15 @@ impl State {
                 .switch_address
                 .and_then(|address| self.link_keys.get(&address).cloned()),
         });
+    }
+}
+
+/// 再接続の対象 `target` に接続する session の相手。link key があれば (`bonded`) こちらから接続し、無ければ待ち受ける。
+fn session_target(target: Option<Address>, bonded: bool) -> SessionTarget {
+    match target {
+        None => SessionTarget::AnySwitch,
+        Some(address) if bonded => SessionTarget::Reconnect(address),
+        Some(address) => SessionTarget::Listen(address),
     }
 }
 
