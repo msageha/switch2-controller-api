@@ -170,7 +170,6 @@ export function Dashboard() {
   const { status, readSequence, error, refresh, lastRequestedSequence, inputEpoch } = useStatus();
   const queue = useInputQueue(inputEpoch);
   const change = useConnectionChange({
-    runInOrder: queue.runInOrder,
     discard: queue.discard,
     readSequence,
     refresh,

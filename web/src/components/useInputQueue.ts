@@ -5,6 +5,46 @@ import { describeError, type ErrorDescription } from "@/lib/terms";
 
 const HTTP_CONFLICT = 409;
 
+/**
+ * target を条件に入力を止める。読んだ後に値が変わっていた (409。別の client が止めた・接続が変わった) ときは、押した人は
+ * 今の入力を止めたいので、読み直した値でもう 1 回だけ止める。
+ *
+ * retrying (止めたかが分からなかった停止を同じ値で送り直した) なら、409 は、前の停止か別の client の停止が処理済みか、
+ * 切断で API が入力を捨てたことを示すので、止め直さない (止め直すと、その後に作られた入力まで消す)。
+ *
+ * @throws ApiError 止められなかった。409 の後に状態を読み直せなければ、その 409
+ */
+async function clearLatest(
+  target: string,
+  {
+    retrying,
+    clear,
+    reread,
+  }: {
+    retrying: boolean;
+    clear: (inputEpoch: string) => Promise<void>;
+    reread: () => Promise<Status | null>;
+  },
+): Promise<void> {
+  try {
+    await clear(target);
+  } catch (cause) {
+    if (!(cause instanceof ApiError && cause.status === HTTP_CONFLICT)) {
+      throw cause;
+    }
+    if (retrying) {
+      return;
+    }
+    const latest = await reread();
+    if (latest === null) {
+      throw cause;
+    }
+    if (latest.input_epoch !== null) {
+      await clear(latest.input_epoch);
+    }
+  }
+}
+
 export interface InputFailure {
   /** 送った入力の名前 (例: 「A」「左スティック ↑」)。 */
   label: string;
@@ -57,8 +97,6 @@ export interface InputQueue {
     clear: (inputEpoch: string) => Promise<void>,
     reread: () => Promise<Status | null>,
   ) => Promise<void>;
-  /** 入力以外の要求 (接続を変える操作) を、それまでに積んだ入力の後に送る。結果と失敗は呼び出し元に返す。 */
-  runInOrder: <T>(request: () => Promise<T>) => Promise<T>;
   /** まだ送っていない入力を捨てる。送っている最中の入力は止められない。 */
   discard: () => void;
   dismissFailure: () => void;
@@ -80,7 +118,12 @@ export function useInputQueue(currentInputEpoch: () => string | null): InputQueu
   const [unconfirmedStopEpoch, setUnconfirmedStopEpoch] = useState<string | null>(null);
   // 描画を待たずに比べるため
   const unconfirmedStop = useRef<string | null>(null);
-  const tail = useRef<Promise<unknown>>(Promise.resolve());
+  // 送る列の最後と、その列の入力の input_epoch。入力の順は同じ input_epoch の中でだけ守る。画面が新しい値を読んだ
+  // 時には API も変わっているので、前の値の入力が後から届いても断られ、待つ必要が無い
+  const tail = useRef<{ inputEpoch: string | null; last: Promise<void> }>({
+    inputEpoch: null,
+    last: Promise.resolve(),
+  });
   // まだ送っていない入力を捨てるたびに進める。入力を作った時と送る時で違えば、その入力は捨てられている。
   const generation = useRef(0);
 
@@ -106,24 +149,21 @@ export function useInputQueue(currentInputEpoch: () => string | null): InputQueu
     setUnconfirmedStopEpoch(inputEpoch);
   }, []);
 
-  const runInOrder = useCallback(<T>(request: () => Promise<T>): Promise<T> => {
-    const result = tail.current.then(request);
-    // 失敗しても、後に積んだ要求は送る
-    tail.current = result.catch(() => undefined);
-    return result;
-  }, []);
-
   const fail = useCallback(
     (label: string, stamped: InputStamp, cause: unknown) => {
+      // 入力を作った後に止めたか接続が変わり、画面はそれを既に出している。その後の入力の失敗を、前の値の入力の
+      // 失敗で上書きしない
+      if (stamped.inputEpoch !== currentInputEpoch()) {
+        return;
+      }
       if (cause instanceof ApiError) {
-        // 止めたか接続が変わったことを、送った後に知った。この画面の操作の結果なので、失敗として出さない
+        // 送った後に、この画面が入力を捨てた (止めた・接続を変えた) ので、失敗として出さない
         if (cause.status === HTTP_CONFLICT && isStale(stamped)) {
           return;
         }
         // API が受け付けたかが分からない。続けて送ると、受け付けていた場合に後の入力が先に積まれうるので、
-        // この入力より前に作った入力を捨てる (後で作った入力は、この失敗を見た後に押したものなので送る)。
-        // input_epoch が変わった後の入力は、この入力を API が後から受け付けても入れ替わらないので捨てない
-        if (cause.outcomeUnknown && stamped.inputEpoch === currentInputEpoch()) {
+        // 失敗を知るまでに作った入力を捨てる (この後に作る入力は、この失敗を見た後に押したものなので送る)
+        if (cause.outcomeUnknown) {
           discard();
         }
       }
@@ -133,14 +173,24 @@ export function useInputQueue(currentInputEpoch: () => string | null): InputQueu
   );
 
   const send = useCallback(
-    (label: string, stamped: InputStamp, action: (inputEpoch: string) => Promise<void>) => {
+    async (label: string, stamped: InputStamp, action: (inputEpoch: string) => Promise<void>) => {
+      // 古くなった入力は、列を作り直す前に捨てる (作り直すと、今の値の入力どうしの順を守れない)
+      const { inputEpoch } = stamped;
+      if (inputEpoch === null || isStale(stamped)) {
+        return;
+      }
+      if (tail.current.inputEpoch !== inputEpoch) {
+        tail.current = { inputEpoch, last: Promise.resolve() };
+      }
       setWaiting((count) => count + 1);
-      return runInOrder(async () => {
+      // 中で失敗を受け止めるので reject しない。後の入力を送るかは、送る前にその入力の stamp で決める
+      const sent = tail.current.last.then(async () => {
         try {
-          if (stamped.inputEpoch === null || isStale(stamped)) {
+          // 待っている間に古くなっていれば送らない
+          if (isStale(stamped)) {
             return;
           }
-          await action(stamped.inputEpoch);
+          await action(inputEpoch);
           // 送った後に止めたなら、止めたことの表示を残す
           if (!isStale(stamped)) {
             setAccepted({ label });
@@ -151,8 +201,10 @@ export function useInputQueue(currentInputEpoch: () => string | null): InputQueu
           setWaiting((count) => count - 1);
         }
       });
+      tail.current.last = sent;
+      await sent;
     },
-    [runInOrder, isStale, fail],
+    [isStale, fail],
   );
 
   const stop = useCallback(
@@ -168,35 +220,29 @@ export function useInputQueue(currentInputEpoch: () => string | null): InputQueu
       discard();
       setStopping(true);
       setWaiting((count) => count + 1);
-      let target = currentInputEpoch();
-      // 接続していなければ (null)、積んだ入力は API が切断のときに捨てているので送らない
-      const clearIfConnected = async () => {
-        if (target === null) {
-          return false;
-        }
-        await clear(target);
-        return true;
+      // 画面が未接続のままでも、その後に接続して入力を送っていることがあるので、読み直して確かめる
+      const target = currentInputEpoch() ?? (await reread())?.input_epoch ?? null;
+      // 最後に止めようとした値
+      let attempted = target;
+      const clearAt = (inputEpoch: string) => {
+        attempted = inputEpoch;
+        return clear(inputEpoch);
       };
       try {
-        let cleared: boolean;
-        try {
-          cleared = await clearIfConnected();
-        } catch (cause) {
-          // 読んだ後に値が変わっていた (別の client が止めた・接続が変わった)。読み直した値でもう 1 回だけ止める
-          if (!(cause instanceof ApiError && cause.status === HTTP_CONFLICT)) {
-            throw cause;
-          }
-          target = (await reread())?.input_epoch ?? null;
-          cleared = await clearIfConnected();
-        }
-        markUnconfirmedStop(null);
-        if (cleared) {
+        // 接続していなければ (null)、積んだ入力は API が切断のときに捨てているので送らない。読めなかったときも送れない
+        if (target !== null) {
+          await clearLatest(target, {
+            retrying: target === unconfirmedStop.current,
+            clear: clearAt,
+            reread,
+          });
           setAccepted({ label });
         }
+        markUnconfirmedStop(null);
       } catch (cause) {
         if (cause instanceof ApiError && cause.outcomeUnknown) {
           // 同じ値でもう一度止めれば結果が決まる。それまで、この値で入力を作らない
-          markUnconfirmedStop(target);
+          markUnconfirmedStop(attempted);
         } else {
           setFailure({ label, reason: describeError(cause, "write") });
         }
@@ -222,7 +268,6 @@ export function useInputQueue(currentInputEpoch: () => string | null): InputQueu
     isStale,
     send,
     stop,
-    runInOrder,
     discard,
     dismissFailure,
   };

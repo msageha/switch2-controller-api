@@ -260,10 +260,12 @@ def test_clear_sent_again_with_the_same_input_epoch_returns_409_and_keeps_later_
     assert cleared.status_code == 202
     after = cleared.json()["input_epoch"]
     assert after not in {None, before}
-    connected.post(
+    later = connected.post(
         "/api/macro", json={"macro": "LOOP 30\n  A 1s", "input_epoch": after}
     )
+    assert later.status_code == 202
     waiting = status(connected)["pending_input_seconds"]
+    assert waiting > 1
     again = connected.post("/api/clear", json={"input_epoch": before})
     assert again.status_code == 409
     assert status(connected)["pending_input_seconds"] == pytest.approx(waiting, abs=1)

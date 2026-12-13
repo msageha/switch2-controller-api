@@ -163,7 +163,7 @@ web UI の開発サーバーは、deploy した host の API を `API_URL` に�
 API_URL=http://<host>:8000 mise run dev-web
 ```
 
-web UI は、API の型を `web/src/api/openapi.json` (API の OpenAPI) から作ります (`web/src/api/schema.d.ts`。`*-web` のタスクと build が作り直すので、git では追跡しません)。API は import の時点で D-Bus の library を要り、手元では OpenAPI を書き出せないので、`openapi.json` は `mise run check-runtime` が書き出します。API の request・response を変えたら、`check-runtime` (Debian 13) を実行し、書き換えられた `openapi.json` を同じ commit に含めます (CI の verify job は、食い違っていれば失敗します)。
+web UI は、API の型を `web/src/api/openapi.json` (API の OpenAPI) から作ります (`web/src/api/schema.d.ts`。`dev-web`・`lint-web` と build が作り直すので、git では追跡しません)。API は import の時点で D-Bus の library を要り、手元では OpenAPI を書き出せないので、`openapi.json` は `mise run check-runtime` が書き出します。API の request・response を変えたら、`check-runtime` (Debian 13) を実行し、書き換えられた `openapi.json` を同じ commit に含めます (CI の verify job は、食い違っていれば失敗します)。
 
 ### 依存の更新
 
