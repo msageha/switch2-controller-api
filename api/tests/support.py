@@ -21,7 +21,7 @@ import socket
 import threading
 import time
 from collections.abc import AsyncIterator, Callable, Iterator, MutableMapping
-from contextlib import AbstractContextManager, suppress
+from contextlib import AbstractContextManager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol, cast, override
@@ -480,25 +480,29 @@ def pass_one_check() -> None:
     time.sleep(1.5)
 
 
+def received_notifications(notify_socket: socket.socket) -> list[bytes]:
+    """API が systemd へ送り、まだ読んでいない通知。待たずに返す。"""
+    notifications = []
+    while True:
+        try:
+            notifications.append(notify_socket.recv(4096))
+        except BlockingIOError:
+            return notifications
+
+
 def wait_for_one_check(notify_socket: socket.socket) -> None:
     """
     呼んだ後に Controller が Switch の状態を見始め、見終えるまで待つ。
 
     Controller は状態を見るたびに systemd へ WATCHDOG=1 を送る。呼んだときに途中だった周期の通知を除くため、2 回目を待つ。
     """
-    while True:
-        try:
-            notify_socket.recv(4096)
-        except BlockingIOError:
-            break
+    received_notifications(notify_socket)
     watchdogs = 0
 
     def received_second_watchdog() -> bool:
         nonlocal watchdogs
-        with suppress(BlockingIOError):
-            if notify_socket.recv(4096) == b"WATCHDOG=1":
-                watchdogs += 1
-        return watchdogs == 2
+        watchdogs += received_notifications(notify_socket).count(b"WATCHDOG=1")
+        return watchdogs >= 2
 
     wait_until(received_second_watchdog)
 

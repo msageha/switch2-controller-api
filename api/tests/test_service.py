@@ -23,17 +23,9 @@ from tests.support import (
     StartApi,
     Switches,
     pass_one_check,
+    received_notifications,
     wait_until,
 )
-
-
-def _notifications(receiver: socket.socket) -> list[bytes]:
-    notifications = []
-    while True:
-        try:
-            notifications.append(receiver.recv(4096))
-        except BlockingIOError:
-            return notifications
 
 
 async def _get_from_uvicorn(*paths: str) -> list[httpx.Response]:
@@ -60,7 +52,7 @@ def test_api_started_by_uvicorn_tells_systemd_it_is_ready_and_answers_requests(
     *, switches: Switches, api_settings: None, notify_socket: socket.socket
 ) -> None:
     health, status = asyncio.run(_get_from_uvicorn("/api/health", "/api/status"))
-    assert b"READY=1" in _notifications(notify_socket)
+    assert b"READY=1" in received_notifications(notify_socket)
     assert health.status_code == 200
     assert status.status_code == 200
 
@@ -71,7 +63,7 @@ def test_api_whose_agent_exits_before_registering_with_bluez_does_not_start(
     switches.agent_exits_before_registering = True
     with pytest.raises(Exception, match="agent"), api():
         pass
-    assert b"READY=1" not in _notifications(notify_socket)
+    assert b"READY=1" not in received_notifications(notify_socket)
 
 
 def test_api_keeps_telling_the_systemd_watchdog_that_it_is_alive(
@@ -80,7 +72,7 @@ def test_api_keeps_telling_the_systemd_watchdog_that_it_is_alive(
     notifications: list[bytes] = []
 
     def notified_twice() -> bool:
-        notifications.extend(_notifications(notify_socket))
+        notifications.extend(received_notifications(notify_socket))
         return notifications.count(b"WATCHDOG=1") >= 2
 
     with api():
