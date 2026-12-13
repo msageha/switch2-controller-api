@@ -17,6 +17,7 @@ Bluetooth の向こう側は、テストから制御できないので境界で�
 
 import asyncio
 import errno
+import socket
 import threading
 import time
 from collections.abc import AsyncIterator, Callable, Iterator, MutableMapping
@@ -46,6 +47,8 @@ OTHER_SWITCH = "11:22:33:44:55:66"
 BONDED_SWITCH = "77:88:99:AA:BB:CC"
 # テストの API が使う RETRY_INTERVAL (設定の既定値)
 RETRY_INTERVAL = 60
+# systemd が通知を受け取る socket の、tmp_path の下の名前
+NOTIFY_SOCKET_NAME = "notify"
 # D-Bus の呼び出しの既定の timeout (dbus-python)
 _DBUS_DEFAULT_TIMEOUT = 25.0
 # API が controller を作り終えるのを待ち続ける退行でも、テストが止まらずに失敗するまでの秒数と、そのときに置く理由
@@ -73,7 +76,9 @@ class Clock:
     """Controller が使う ``time`` (``monotonic`` と ``sleep``)。テストが進めたときと、Controller が sleep したときだけ進む。"""
 
     def __init__(self) -> None:
-        self._now = time.monotonic()
+        # 実時間の monotonic から始めると、時刻と経過時間が浮動小数点の丸めで整数の秒からずれ、再試行の時刻の境界で比べられ
+        # ないことがある。0 から始めると、整数の秒を足した時刻もその差も丸められない
+        self._now = 0.0
 
     def monotonic(self) -> float:
         return self._now
@@ -475,6 +480,33 @@ def wait_until(condition: Callable[[], bool], *, timeout: float = 10.0) -> None:
 def pass_one_check() -> None:
     """Controller が Switch の状態を見る周期 (1 秒) を 1 回分待つ。"""
     time.sleep(1.5)
+
+
+def received_notifications(notify_socket: socket.socket) -> list[bytes]:
+    """API が systemd へ送り、まだ読んでいない通知。待たずに返す。"""
+    notifications = []
+    while True:
+        try:
+            notifications.append(notify_socket.recv(4096))
+        except BlockingIOError:
+            return notifications
+
+
+def wait_for_one_check(notify_socket: socket.socket) -> None:
+    """
+    呼んだ後に Controller が Switch の状態を見始め、見終えるまで待つ。
+
+    Controller は状態を見るたびに systemd へ WATCHDOG=1 を送る。呼んだときに途中だった周期の通知を除くため、2 回目を待つ。
+    """
+    received_notifications(notify_socket)
+    watchdogs = 0
+
+    def received_second_watchdog() -> bool:
+        nonlocal watchdogs
+        watchdogs += received_notifications(notify_socket).count(b"WATCHDOG=1")
+        return watchdogs >= 2
+
+    wait_until(received_second_watchdog)
 
 
 def executed_steps(*sent: str) -> list[tuple[frozenset[str], float]]:

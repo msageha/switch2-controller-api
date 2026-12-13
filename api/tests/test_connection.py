@@ -1,6 +1,8 @@
 """Switch との接続 (README「接続」): ペアリング・再接続・切断・接続状態と、API が起動し直したときの再接続の対象。"""
 
+import socket
 import time
+from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
@@ -16,6 +18,7 @@ from tests.support import (
     Switches,
     pass_one_check,
     status,
+    wait_for_one_check,
     wait_until,
 )
 
@@ -304,17 +307,99 @@ def test_controller_process_killed_by_a_signal_is_crashed_and_created_again(
     wait_until(lambda: switches.created == [None, None])
 
 
-def test_bonded_switch_that_does_not_answer_is_reconnected_to_again(
-    *, api: StartApi, switches: Switches
+@dataclass
+class _Reconnecting:
+    """link key のある Switch へ API がこちらから再接続を試すところを、テストから進める。"""
+
+    client: ApiClient
+    switches: Switches
+    notify_socket: socket.socket
+    # 確かめた試行の回数。次の試行の時刻の前に作られた controller の数をこれと比べ、待ち受けに移った直後のような予定外の試行も
+    # 失敗にする
+    attempts: int = 0
+
+    def wait_for_attempt(self, number: int) -> None:
+        """``number`` 回目の試行を API が始め、controller を作り終えるまで待つ (作っている間、/api/status は待たされる)。"""
+        wait_until(lambda: len(self.switches.created) >= number)
+        status(self.client)
+        assert self.switches.created == [BONDED_SWITCH] * number
+        self.attempts = number
+
+    def listen(self) -> None:
+        """今の controller が Switch からの接続の待ち受けに移り (こちらからの試行が失敗した等)、API がそれを見るまで待つ。"""
+        self.switches.listen()
+        wait_for_one_check(self.notify_socket)
+
+    def assert_next_attempt_after(self, seconds: float) -> None:
+        """時計を進めると、``seconds`` 秒が過ぎたときに初めて次の試行を始めることを確かめる。"""
+        self.switches.clock.advance(seconds - 1)
+        wait_for_one_check(self.notify_socket)
+        assert len(self.switches.created) == self.attempts
+        self.switches.clock.advance(1)
+        self.wait_for_attempt(self.attempts + 1)
+
+
+def test_bonded_switch_that_does_not_answer_is_reconnected_to_at_intervals_doubling_up_to_retry_interval(
+    *, api: StartApi, switches: Switches, notify_socket: socket.socket
 ) -> None:
     switches.devices[BONDED_SWITCH] = BONDED
-    with api(switch_address=BONDED_SWITCH):
-        wait_until(lambda: switches.created == [BONDED_SWITCH])
-        switches.listen()
-        pass_one_check()
-        assert switches.created == [BONDED_SWITCH]
+    with api(switch_address=BONDED_SWITCH, retry_interval=45) as client:
+        reconnecting = _Reconnecting(client, switches, notify_socket)
+        reconnecting.wait_for_attempt(1)
+        for seconds in (10, 20, 40, 45, 45):
+            reconnecting.listen()
+            reconnecting.assert_next_attempt_after(seconds)
+
+
+def test_reconnect_interval_starts_again_from_10_seconds_once_the_switch_connects(
+    *, api: StartApi, switches: Switches, notify_socket: socket.socket
+) -> None:
+    switches.devices[BONDED_SWITCH] = BONDED
+    with api(switch_address=BONDED_SWITCH) as client:
+        reconnecting = _Reconnecting(client, switches, notify_socket)
+        reconnecting.wait_for_attempt(1)
+        reconnecting.listen()
+        reconnecting.assert_next_attempt_after(10)
+        switches.connect(BONDED_SWITCH)
+        wait_for_one_check(notify_socket)
+        # 接続が切れ、nuxbt の再接続も失敗した後の最初の試行。その時刻は README が定めていないので確かめない
+        reconnecting.listen()
         switches.clock.advance(RETRY_INTERVAL)
-        wait_until(lambda: switches.created == [BONDED_SWITCH, BONDED_SWITCH])
+        reconnecting.wait_for_attempt(3)
+        for seconds in (10, 20):
+            reconnecting.listen()
+            reconnecting.assert_next_attempt_after(seconds)
+
+
+def test_reconnect_interval_starts_again_from_10_seconds_after_api_reconnect(
+    *, api: StartApi, switches: Switches, notify_socket: socket.socket
+) -> None:
+    switches.devices[BONDED_SWITCH] = BONDED
+    with api(switch_address=BONDED_SWITCH) as client:
+        reconnecting = _Reconnecting(client, switches, notify_socket)
+        reconnecting.wait_for_attempt(1)
+        reconnecting.listen()
+        reconnecting.assert_next_attempt_after(10)
+        assert client.post("/api/reconnect").status_code == 202
+        reconnecting.wait_for_attempt(3)
+        for seconds in (10, 20):
+            reconnecting.listen()
+            reconnecting.assert_next_attempt_after(seconds)
+
+
+def test_listener_opened_after_a_long_reconnect_fails_is_kept_for_10_seconds(
+    *, api: StartApi, switches: Switches, notify_socket: socket.socket
+) -> None:
+    switches.devices[BONDED_SWITCH] = BONDED
+    with api(switch_address=BONDED_SWITCH) as client:
+        reconnecting = _Reconnecting(client, switches, notify_socket)
+        reconnecting.wait_for_attempt(1)
+        # 次の試行の時刻 (作ってから 10 秒後) を過ぎてから、試行が失敗して待ち受けに移る
+        switches.clock.advance(30)
+        wait_for_one_check(notify_socket)
+        assert len(switches.created) == 1
+        reconnecting.listen()
+        reconnecting.assert_next_attempt_after(10)
 
 
 def test_reconnecting_to_a_bonded_switch_that_does_not_finish_is_started_again(
