@@ -1,4 +1,5 @@
-"""API を公開の入口 (HTTP) から、本物の middleware・Controller を通して呼ぶ準備。
+"""
+API を公開の入口 (HTTP) から、本物の middleware・Controller を通して呼ぶ準備。
 
 API の lifespan (Controller の起動と停止) は、uvicorn を通さずに直接開く (uvicorn で起動する形は test_service.py)。
 Bluetooth の向こう側の偽物は support.py にある。
@@ -13,7 +14,12 @@ from pathlib import Path
 
 import dbus
 import pytest
-from support import (
+
+import switch2_controller_api.controller
+import switch2_controller_api.mgmt
+from switch2_controller_api.main import app
+from switch2_controller_api.settings import Settings, settings
+from tests.support import (
     PAIRED_SWITCH,
     ApiClient,
     Clock,
@@ -27,15 +33,11 @@ from support import (
     wait_until,
 )
 
-import switch2_controller_api.controller
-import switch2_controller_api.mgmt
-from switch2_controller_api.main import app
-from switch2_controller_api.settings import Settings, settings
-
 
 @pytest.fixture(autouse=True)
 def exits(monkeypatch: pytest.MonkeyPatch) -> Generator[list[int]]:
-    """API の process の終了 (``os._exit``) の終了コード。
+    """
+    API の process の終了 (``os._exit``) の終了コード。
 
     API はテストと同じ process で動くので、終了する代わりに終了コードを記録し、終了しようとした thread をテストの終わりまで
     止めておく。終了コードが残ったテストは失敗にする (終了を確かめるテストは、確かめた後に消す)。
@@ -54,7 +56,7 @@ def exits(monkeypatch: pytest.MonkeyPatch) -> Generator[list[int]]:
 
 
 @pytest.fixture
-def api_settings(monkeypatch: pytest.MonkeyPatch, state_directory: Path) -> None:
+def api_settings(*, monkeypatch: pytest.MonkeyPatch, state_directory: Path) -> None:
     """API の設定を、テストを実行する環境の環境変数によらず既定値にし、再接続の対象を ``state_directory`` に残させる。"""
     for name, field in Settings.model_fields.items():
         monkeypatch.setattr(settings, name, field.default)
@@ -92,7 +94,7 @@ def state_directory(tmp_path: Path) -> Path:
 
 @pytest.fixture
 def api(
-    monkeypatch: pytest.MonkeyPatch, switches: Switches, api_settings: None
+    *, monkeypatch: pytest.MonkeyPatch, switches: Switches, api_settings: None
 ) -> StartApi:
     """API を起動する context manager を返す。キーワード引数で設定を変える。続けて 2 回使うと、API が起動し直したときを確かめられる。"""
 
@@ -114,7 +116,7 @@ def api(
 
 
 @pytest.fixture
-def connected(api: StartApi, switches: Switches) -> Generator[ApiClient]:
+def connected(*, api: StartApi, switches: Switches) -> Generator[ApiClient]:
     """ペアリングで Switch 2 と接続した API。偽の MGMT は link key を知らせないので、API は対象の key を持たない。"""
     with api() as client:
         assert client.post("/api/pair").status_code == 202

@@ -92,9 +92,10 @@ repos:
         entry: mise exec -- uv run --locked --only-dev --project api ruff format
         types: [python]
         files: ^api/
-      # ruff の設定は api/pyproject.toml にあり、版は api/uv.lock で決まるので、設定だけの変更でも実行する
+      # ruff・import-linter・ty の設定は api/pyproject.toml にあり、版は api/uv.lock で決まるので、設定だけの変更でも実行する。
+      # 型検査と層の検査はファイル単位では行えないので、api/ 全体を検査する
       - id: lint
-        name: Lint python with mise run lint
+        name: Lint, check layers and type-check python with mise run lint
         language: system
         entry: mise run lint
         files: ^(api/.*\.pyi?|api/pyproject\.toml|api/uv\.lock|api/\.python-version|mise\.toml|mise\.lock)$

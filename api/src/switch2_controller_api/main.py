@@ -65,7 +65,7 @@ app.include_router(router)
 
 
 @app.middleware("http")
-async def reject_cross_site_and_oversized_requests(
+async def reject_cross_site_and_oversized_requests(  # noqa: PLR0917 - Starlette の middleware の呼び出し規約
     request: Request, call_next: Callable[[Request], Awaitable[Response]]
 ) -> Response:
     # DNS rebinding では、ブラウザは攻撃者の名前を Host に入れ、攻撃者のページと同じ origin として API に送る。
@@ -87,7 +87,7 @@ async def reject_cross_site_and_oversized_requests(
     if (
         request.method not in _SAFE_METHODS
         and origin is not None
-        and not _is_own_origin(origin, request)
+        and not _is_own_origin(origin, request=request)
     ):
         return JSONResponse(
             status_code=403, content={"detail": "cross-origin requests are not allowed"}
@@ -99,7 +99,8 @@ async def reject_cross_site_and_oversized_requests(
 
 
 def _host_name(host: str) -> str | None:
-    """Host header のホスト名 (小文字、末尾の dot を除く)。読めなければ None。
+    """
+    Host header のホスト名 (小文字、末尾の dot を除く)。読めなければ None。
 
     request.url は読めない Host を接続を受けた address に置き換えるので、header を直に読む。
     """
@@ -127,7 +128,7 @@ def _is_allowed_host_name(name: str) -> bool:
     return True
 
 
-def _is_own_origin(origin: str, request: Request) -> bool:
+def _is_own_origin(origin: str, *, request: Request) -> bool:
     """``origin`` が、要求を受けた API 自身の origin (URL の scheme と Host) か。"""
     try:
         scheme, netloc, *_ = urlsplit(origin.lower())

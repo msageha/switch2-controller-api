@@ -1,4 +1,5 @@
-"""nuxbt 3.3.8 の内部を差し替え、無人で動かし続けたときの不具合を避ける。import すると差し替える。
+"""
+nuxbt 3.3.8 の内部を差し替え、無人で動かし続けたときの不具合を避ける。import すると差し替える。
 
 nuxbt は次の process で動く。
 
@@ -17,6 +18,8 @@ controller の process は、nuxbt の controller の state に次の key を足
 - ``first_connection``: 待ち受けで最初に接続を受けた Switch の address
 
 また、nuxbt が最初の接続でしか書かない ``last_connection`` (接続した Switch の address) を、待ち受けに戻った後の接続でも書く。
+
+差し替えは nuxbt の属性の型と合わないので、代入ごとに ty の ``invalid-assignment`` を抑制する。
 """
 
 import atexit
@@ -33,7 +36,8 @@ import time
 import traceback
 import types
 from collections.abc import Mapping, MutableMapping
-from typing import Any
+from pathlib import Path
+from typing import Any, cast, override
 
 import dbus
 import dbus.mainloop.glib
@@ -75,8 +79,10 @@ CLEAR_INPUT = "#clear"
 
 
 def _describe_exception(exception: BaseException | None) -> str:
-    """``exception`` と、その原因の例外 (``raise ... from``) を ``型: message`` で表し、後に起きたものから順に `` <- `` で
-    つないだ 1 行。"""
+    """
+    ``exception`` と、その原因の例外 (``raise ... from``) を ``型: message`` で表し、後に起きたものから順に `` <- `` で
+    つないだ 1 行。
+    """
     descriptions = []
     seen: set[int] = set()
     current = exception
@@ -92,19 +98,21 @@ def _describe_exception(exception: BaseException | None) -> str:
 
 def connection_number(controller_state: Mapping[str, Any]) -> int:
     """``Nuxbt.state`` の controller の state の写しが示す接続の番号。切断を検知するたびに 1 進む。"""
-    return controller_state.get("connection", 0)
+    return cast("int", controller_state.get("connection", 0))
 
 
 def finished_input(controller_state: Mapping[str, Any]) -> tuple[str, float] | None:
-    """最後に完了した macro の ID と、完了した時刻 (``time.monotonic()``)。完了した macro が無ければ None。
+    """
+    最後に完了した macro の ID と、完了した時刻 (``time.monotonic()``)。完了した macro が無ければ None。
 
     時刻は controller の process で読んだもので、monotonic の時計は同じ host の process の間で共通。
     """
-    return controller_state.get("finished_input")
+    return cast("tuple[str, float] | None", controller_state.get("finished_input"))
 
 
 def process_exited(controller_state: Mapping[str, Any]) -> bool:
-    """``Nuxbt.state`` の controller の state の写しが示す controller の process が終わっているか (Linux の /proc で見る)。
+    """
+    ``Nuxbt.state`` の controller の state の写しが示す controller の process が終わっているか (Linux の /proc で見る)。
 
     process を作る前 (pid が無い) は False。controller の process は終わった後も、command manager が回収するまで zombie として
     残る。回収は次の controller を作るとき (Process.start) か外すとき (join) なので、Controller がその controller を使う間に
@@ -114,16 +122,16 @@ def process_exited(controller_state: Mapping[str, Any]) -> bool:
     if pid is None:
         return False
     try:
-        with open(f"/proc/{pid}/stat", "rb") as stat_file:
-            stat = stat_file.read()
+        stat = Path(f"/proc/{pid}/stat").read_bytes()
     except FileNotFoundError:
         return True
     # 2 つ目の field (実行ファイル名) は空白と括弧を含みうるので、最後の ')' の後の状態 (3 つ目の field) を見る
     return stat.rsplit(b")", 1)[1].split()[0] in {b"Z", b"X"}
 
 
-def input_for_connection(controller_state: Mapping[str, Any], macro: str) -> str:
-    """``macro`` に、``controller_state`` を読んだときの接続の番号を付けた入力。
+def input_for_connection(controller_state: Mapping[str, Any], *, macro: str) -> str:
+    """
+    ``macro`` に、``controller_state`` を読んだときの接続の番号を付けた入力。
 
     nuxbt は切断を検知すると同じ process で再接続し、切断の前に積んだ入力の残りを再接続の後に続けて実行する。
     読んだ後に切断されると、controller の process は番号を進め、この入力を実行せずに捨てる。番号で見分けるので、
@@ -136,17 +144,21 @@ def input_for_connection(controller_state: Mapping[str, Any], macro: str) -> str
 
 
 class Nuxbt(nuxbt.nuxbt.Nuxbt):
-    """この API が使う nuxbt の Nuxbt。controller の作り方を直し、agent の登録を待つ method と常駐の process の生死を読む
-    method を足す。"""
+    """
+    この API が使う nuxbt の Nuxbt。controller の作り方を直し、agent の登録を待つ method と常駐の process の生死を読む
+    method を足す。
+    """
 
-    def create_controller(
+    @override
+    def create_controller(  # ty: ignore[incompatible-method-override] - アダプタを呼び出し元が決めるよう、引数を変える
         self,
         controller_type: nuxbt.nuxbt.ControllerTypes,
         *,
         adapter_path: str,
         reconnect_address: str | None = None,
     ) -> int:
-        """``adapter_path`` のアダプタで controller を作り、作り始め (initializing) を抜けるのを待って index を返す。
+        """
+        ``adapter_path`` のアダプタで controller を作り、作り始め (initializing) を抜けるのを待って index を返す。
 
         アダプタは呼び出し元が決める。nuxbt は D-Bus の既定の timeout (25 s) で待ってアダプタを探し、使っていないアダプタの
         set の先頭を使うので、process ごとに選ぶアダプタが変わりうる。
@@ -194,8 +206,10 @@ class Nuxbt(nuxbt.nuxbt.Nuxbt):
                         return index
                 time.sleep(1 / 30)
 
+    @override
     def remove_controller(self, controller_index: int) -> None:
-        """controller を外し、その process が終わるまで待つ。
+        """
+        controller を外し、その process が終わるまで待つ。
 
         command manager は controller の process を終わらせてから (終わらなければ SIGKILL してから) 共有の state から外すので、
         外れるまで待つ。command manager が終わったら待たない。
@@ -208,7 +222,8 @@ class Nuxbt(nuxbt.nuxbt.Nuxbt):
             time.sleep(1 / 30)
 
     def wait_for_agent(self) -> None:
-        """ペアリングを承認する agent が BlueZ への登録を終えるまで待つ。
+        """
+        ペアリングを承認する agent が BlueZ への登録を終えるまで待つ。
 
         :raises RuntimeError: 登録を終える前に agent の process が終わった (bluetoothd が応答しない等)
         """
@@ -258,7 +273,7 @@ def _run_agent_loop() -> None:
     GLib.MainLoop().run()
 
 
-nuxbt.nuxbt.run_agent_loop = _run_agent_loop
+nuxbt.nuxbt.run_agent_loop = _run_agent_loop  # ty: ignore[invalid-assignment]
 
 
 # nuxbt の _ControllerManager は、command manager で ControllerServer を作ってから controller の process を fork する。
@@ -300,7 +315,7 @@ class _ControllerProcess:
             )
 
 
-nuxbt.nuxbt.ControllerServer = _ControllerProcess
+nuxbt.nuxbt.ControllerServer = _ControllerProcess  # ty: ignore[invalid-assignment]
 
 
 # nuxbt の remove_controller は terminate だけで、controller ごとの Process と Queue を dict に残す。
@@ -308,7 +323,7 @@ nuxbt.nuxbt.ControllerServer = _ControllerProcess
 # 終わるのを待って閉じ、dict から外す。Controller は外した index へ入力を送らないので、command manager が外した index を
 # 引くことは無い。command manager が終わるとき (shutdown) も、残った controller を同じ手順で閉じる。閉じないと、終了時に
 # CPython が Queue の feeder thread を待ち、command manager が終わらない。
-def _close_controller(self: nuxbt.nuxbt._ControllerManager, index: int) -> None:
+def _close_controller(self: nuxbt.nuxbt._ControllerManager, *, index: int) -> None:
     # 作る途中で失敗した controller には process が無い (_create_controller_with_pid_and_quiet_queue)
     process = self._children.pop(index, None)
     if process is not None:
@@ -334,17 +349,17 @@ def _close_controller(self: nuxbt.nuxbt._ControllerManager, index: int) -> None:
     controller_queue._writer.close()
 
 
-def _remove_controller_and_close(
+def _remove_controller_and_close(  # noqa: PLR0917 - nuxbt が位置引数で呼ぶ method の差し替え
     self: nuxbt.nuxbt._ControllerManager, index: int
 ) -> None:
-    _close_controller(self, index)
+    _close_controller(self, index=index)
     self.state.pop(index, None)
 
 
 def _shutdown_and_close(self: nuxbt.nuxbt._ControllerManager) -> None:
     # 共有の state は API の process が同時に閉じるので、ここでは触れない
     for index in list(self._controller_queues):
-        _close_controller(self, index)
+        _close_controller(self, index=index)
     self.controller_resources.shutdown()
 
 
@@ -364,7 +379,7 @@ nuxbt.nuxbt._ControllerManager.shutdown = _shutdown_and_close
 _create_controller = nuxbt.nuxbt._ControllerManager.create_controller
 
 
-def _create_controller_with_pid_and_quiet_queue(
+def _create_controller_with_pid_and_quiet_queue(  # noqa: PLR0917 - nuxbt が位置引数で呼ぶ method の差し替え
     self: nuxbt.nuxbt._ControllerManager, index: int, *args: object, **kwargs: object
 ) -> None:
     try:
@@ -388,14 +403,14 @@ nuxbt.nuxbt._ControllerManager.create_controller = (
 # controller の process は、接続を待つ間の watchdog を daemon でない thread で動かす。remove_controller の SIGTERM で
 # main thread が終わっても process がその thread を待って残り、残った process がアダプタを操作し続けるので、
 # daemon thread にして SIGTERM で終わらせる。
-nuxbt.controller.server.Thread = functools.partial(threading.Thread, daemon=True)
+nuxbt.controller.server.Thread = functools.partial(threading.Thread, daemon=True)  # ty: ignore[invalid-assignment]
 
 
 # nuxbt の find_objects と BlueZ.remove_device は、introspection を求める proxy を作り、その method を呼ばずに path だけを
 # 使う。controller の process には D-Bus の message を処理する main loop が無いので、読まれない introspection の応答は接続の
 # 受信の列に残り続ける。待ち受けの間は nuxbt の watchdog (connection_reset_watchdog) が 0.1 s ごとに device を探し、接続と
 # 切断を 2 回繰り返した device を消すので、memory が増え続け、同じ接続での D-Bus の呼び出しも遅くなる。proxy を作らずに呼ぶ。
-def _find_object_paths(
+def _find_object_paths(  # noqa: PLR0917 - nuxbt が位置引数で呼ぶ関数の差し替え
     bus: dbus.Bus, service_name: str, interface_name: str
 ) -> list[str]:
     objects = bus.call_blocking(
@@ -413,10 +428,10 @@ def _find_object_paths(
     ]
 
 
-nuxbt.bluez.find_objects = _find_object_paths
+nuxbt.bluez.find_objects = _find_object_paths  # ty: ignore[invalid-assignment]
 
 
-def _remove_device_by_path(self: nuxbt.bluez.BlueZ, path: str) -> None:
+def _remove_device_by_path(self: nuxbt.bluez.BlueZ, path: str) -> None:  # noqa: PLR0917 - nuxbt が位置引数で呼ぶ method の差し替え
     self.adapter.RemoveDevice(dbus.ObjectPath(path))
 
 
@@ -432,9 +447,10 @@ def _describe_current_exception() -> str:
 
 
 _traceback_with_summary = types.ModuleType(traceback.__name__)
-vars(_traceback_with_summary).update(vars(traceback))
-_traceback_with_summary.format_exc = _describe_current_exception
-nuxbt.controller.server.traceback = _traceback_with_summary
+vars(_traceback_with_summary).update(
+    vars(traceback), format_exc=_describe_current_exception
+)
+nuxbt.controller.server.traceback = _traceback_with_summary  # ty: ignore[invalid-assignment]
 
 
 # connect() と reconnect() が使う socket の class。handshake の期限 (_ControllerServer.connection_reset_watchdog) のために、
@@ -449,13 +465,14 @@ class _HidSocket(socket.socket):
     # 今の待ち受けで最初に accept した時刻
     first_accepted_at: float | None = None
 
-    def __init__(self, *args: object, **kwargs: object) -> None:
+    def __init__(self, *args: int, **kwargs: int) -> None:
         try:
             super().__init__(*args, **kwargs)
         except OSError as e:
             raise RuntimeError("cannot create a Bluetooth socket") from e
 
-    def bind(self, address: tuple[str, int]) -> None:
+    @override
+    def bind(self, address: tuple[str, int]) -> None:  # ty: ignore[incompatible-method-override] - nuxbt は (address, PSM) だけを渡す
         try:
             super().bind(address)
         except OSError as e:
@@ -468,11 +485,13 @@ class _HidSocket(socket.socket):
             cause = e.__context__ if e.errno == errno.EBADFD and e.__context__ else e
             raise RuntimeError("cannot bind the HID L2CAP PSMs 17 and 19") from cause
 
+    @override
     def listen(self, *args: int) -> None:
         super().listen(*args)
         _HidSocket.listen_count += 1
         _HidSocket.first_accepted_at = None
 
+    @override
     def accept(self) -> tuple[socket.socket, Any]:
         connection = super().accept()
         if _HidSocket.first_accepted_at is None:
@@ -481,9 +500,8 @@ class _HidSocket(socket.socket):
 
 
 _socket_with_hid_socket = types.ModuleType(socket.__name__)
-vars(_socket_with_hid_socket).update(vars(socket))
-_socket_with_hid_socket.socket = _HidSocket
-nuxbt.controller.server.socket = _socket_with_hid_socket
+vars(_socket_with_hid_socket).update(vars(socket), socket=_HidSocket)
+nuxbt.controller.server.socket = _socket_with_hid_socket  # ty: ignore[invalid-assignment]
 
 
 class _ControllerServer(nuxbt.controller.server.ControllerServer):
@@ -503,6 +521,7 @@ class _ControllerServer(nuxbt.controller.server.ControllerServer):
     # controller の process を終える (Controller は crashed として作り直す)。HID では Switch が control channel を先に
     # つなぐので、1 本目を accept した時点で 2 本ともつながっており、期限がかかるのは handshake の間になる。control channel
     # だけをつないで止まった場合は accept が返らないので、期限はかからない。
+    @override
     def connection_reset_watchdog(self) -> None:
         # connect() は 2 本の listen の後、accept の前にこの thread を起動する。元の watchdog は 2 本を accept するまで
         # 回り続けるので、別の thread で動かす
@@ -531,23 +550,32 @@ class _ControllerServer(nuxbt.controller.server.ControllerServer):
 
     # 切断の前の入力を再接続の後に実行しないよう、切断を検知したら接続の番号を進めて解析済みの入力を捨て、番号の違う入力を
     # 捨てる (input_for_connection)。
+    @override
     def save_connection(
         self, error: OSError, state: object = None
     ) -> tuple[socket.socket, socket.socket]:
         # 番号と reconnecting を 1 回で書き、API が新しい番号と connected を同時に読んで、切断の後の入力を新しい番号で
         # 受け付けることが無いようにする
-        self.input._connection = getattr(self.input, "_connection", 0) + 1
-        self.state.update(state="reconnecting", connection=self.input._connection)
+        # 接続の番号は、nuxbt の InputParser にこの API が足す属性
+        self.input._connection = getattr(self.input, "_connection", 0) + 1  # ty: ignore[missing-attribute]
+        # nuxbt の state の型は、接続の番号を含まない初期値から推論される
+        self.state.update(state="reconnecting", connection=self.input._connection)  # ty: ignore[invalid-argument-type, missing-attribute]
         self.input.clear_macros()
-        return super().save_connection(error, state)
+        return cast(
+            "tuple[socket.socket, socket.socket]",
+            super().save_connection(error, state),
+        )
 
     # save_connection は、再接続できずに待ち受け (connect) へ移った後、前と別の Switch の接続も受ける。nuxbt は最初の接続
     # でしか接続先を state に書かず、この経路では connected を書いてから接続先を決めるので、API が対象と別の Switch を
     # 見分けられるよう、待ち受けで接続を受けたら connected より先に書く (API が connected と前の接続先を同時に読まない
     # ように)。最初に接続を受けた Switch も別に残す。API が state を読む前に、その Switch の切断と別の Switch の接続が
     # 続いても、ペアリングで再接続の対象にする Switch が替わらないようにするため
+    @override
     def connect(self) -> tuple[socket.socket, socket.socket]:
-        interrupt_channel, control_channel = super().connect()
+        interrupt_channel, control_channel = cast(
+            "tuple[socket.socket, socket.socket]", super().connect()
+        )
         peer = interrupt_channel.getpeername()[0]
         self.state.setdefault("first_connection", peer)
         self.state["last_connection"] = peer
@@ -577,7 +605,7 @@ nuxbt.controller.input.InputParser.LEFT_STICK_CALIBRATION = {
 _set_protocol_input = nuxbt.controller.input.InputParser.set_protocol_input
 
 
-def _set_protocol_input_and_report_state(
+def _set_protocol_input_and_report_state(  # noqa: PLR0917 - nuxbt が位置引数で呼ぶ method の差し替え
     self: nuxbt.controller.input.InputParser,
     state: MutableMapping[str, object] | None = None,
 ) -> None:
@@ -599,7 +627,7 @@ def _set_protocol_input_and_report_state(
     player = self.protocol.player_number
     if player != getattr(self, "_reported_player", None):
         state["player_number"] = player
-        self._reported_player = player
+        self._reported_player = player  # ty: ignore[missing-attribute] - nuxbt の InputParser にこの API が足す属性
     # 完了した macro の ID は、次の macro を始めるか clear_macros するまで current_macro_id に残る
     macro_id = self.current_macro_id
     finished = (
@@ -609,7 +637,7 @@ def _set_protocol_input_and_report_state(
     )
     if finished and macro_id != getattr(self, "_reported_macro_id", None):
         state["finished_input"] = (macro_id, time.monotonic())
-        self._reported_macro_id = macro_id
+        self._reported_macro_id = macro_id  # ty: ignore[missing-attribute] - nuxbt の InputParser にこの API が足す属性
 
 
 nuxbt.controller.input.InputParser.set_protocol_input = (
@@ -623,7 +651,7 @@ nuxbt.controller.input.InputParser.set_protocol_input = (
 _buffer_macro = nuxbt.controller.input.InputParser.buffer_macro
 
 
-def _buffer_macro_of_current_connection(
+def _buffer_macro_of_current_connection(  # noqa: PLR0917 - nuxbt が位置引数で呼ぶ method の差し替え
     self: nuxbt.controller.input.InputParser, macro: str, macro_id: str
 ) -> None:
     tag, _, body = macro.partition("\n")

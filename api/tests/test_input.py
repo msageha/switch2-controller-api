@@ -1,7 +1,8 @@
 """ボタンとスティックの入力と、入力の列 (README「入力」): /api/press・/api/stick・/api/clear と、409・429・422。"""
 
 import pytest
-from support import (
+
+from tests.support import (
     PAIRED_SWITCH,
     RETRY_INTERVAL,
     ApiClient,
@@ -21,7 +22,7 @@ INPUTS = [
 
 
 def test_press_holds_the_buttons_for_the_duration_then_releases_them(
-    connected: ApiClient, switches: Switches
+    *, connected: ApiClient, switches: Switches
 ) -> None:
     response = connected.post(
         "/api/press", json={"buttons": ["a", "zr"], "duration": 0.25}
@@ -34,14 +35,14 @@ def test_press_holds_the_buttons_for_the_duration_then_releases_them(
 
 
 def test_press_uses_0_1_seconds_by_default(
-    connected: ApiClient, switches: Switches
+    *, connected: ApiClient, switches: Switches
 ) -> None:
     connected.post("/api/press", json={"buttons": ["home"]})
     assert executed_steps(switches.sent[-1])[0] == (frozenset({"HOME"}), 0.1)
 
 
 def test_stick_tilts_for_the_duration_then_returns(
-    connected: ApiClient, switches: Switches
+    *, connected: ApiClient, switches: Switches
 ) -> None:
     response = connected.post(
         "/api/stick", json={"stick": "left", "x": 100, "y": -50, "duration": 0.5}
@@ -53,7 +54,7 @@ def test_stick_tilts_for_the_duration_then_returns(
 
 
 def test_stick_uses_0_3_seconds_by_default(
-    connected: ApiClient, switches: Switches
+    *, connected: ApiClient, switches: Switches
 ) -> None:
     connected.post("/api/stick", json={"stick": "left", "x": 0, "y": 100})
     assert executed_steps(switches.sent[-1])[0] == (
@@ -64,7 +65,7 @@ def test_stick_uses_0_3_seconds_by_default(
 
 @pytest.mark.parametrize(("path", "body"), INPUTS)
 def test_input_without_a_connection_returns_409(
-    api: StartApi, switches: Switches, path: str, body: dict[str, object]
+    *, api: StartApi, switches: Switches, path: str, body: dict[str, object]
 ) -> None:
     with api() as client:
         response = client.post(path, json=body)
@@ -74,7 +75,7 @@ def test_input_without_a_connection_returns_409(
 
 @pytest.mark.parametrize(("path", "body"), INPUTS)
 def test_input_while_waiting_for_the_switch_to_connect_returns_409(
-    api: StartApi, switches: Switches, path: str, body: dict[str, object]
+    *, api: StartApi, switches: Switches, path: str, body: dict[str, object]
 ) -> None:
     with api(switch_address=PAIRED_SWITCH) as client:
         wait_until(lambda: switches.created == [None])
@@ -85,7 +86,7 @@ def test_input_while_waiting_for_the_switch_to_connect_returns_409(
 
 @pytest.mark.parametrize(("path", "body"), INPUTS)
 def test_input_after_the_controller_process_ends_returns_409(
-    connected: ApiClient, switches: Switches, path: str, body: dict[str, object]
+    *, connected: ApiClient, switches: Switches, path: str, body: dict[str, object]
 ) -> None:
     switches.crash("RuntimeError: cannot create a Bluetooth socket")
     response = connected.post(path, json=body)
@@ -94,7 +95,7 @@ def test_input_after_the_controller_process_ends_returns_409(
 
 
 def test_input_beyond_60_seconds_of_backlog_returns_429_until_the_input_finishes(
-    connected: ApiClient, switches: Switches
+    *, connected: ApiClient, switches: Switches
 ) -> None:
     long_macro = connected.post("/api/macro", json={"macro": "LOOP 100\n  A 1s"})
     assert long_macro.status_code == 202
@@ -109,7 +110,7 @@ def test_input_beyond_60_seconds_of_backlog_returns_429_until_the_input_finishes
 
 
 def test_waiting_input_is_counted_down_as_it_runs(
-    connected: ApiClient, switches: Switches
+    *, connected: ApiClient, switches: Switches
 ) -> None:
     connected.post("/api/press", json={"buttons": ["a"], "duration": 30})
     before = status(connected)["pending_input_seconds"]
@@ -120,7 +121,7 @@ def test_waiting_input_is_counted_down_as_it_runs(
 
 
 def test_waiting_input_starts_counting_down_when_the_previous_input_finishes(
-    connected: ApiClient, switches: Switches
+    *, connected: ApiClient, switches: Switches
 ) -> None:
     first = connected.post("/api/press", json={"buttons": ["a"], "duration": 10})
     first_seconds = status(connected)["pending_input_seconds"]
@@ -133,7 +134,7 @@ def test_waiting_input_starts_counting_down_when_the_previous_input_finishes(
 
 
 def test_waiting_input_is_discarded_when_the_connection_is_lost(
-    connected: ApiClient, switches: Switches
+    *, connected: ApiClient, switches: Switches
 ) -> None:
     connected.post("/api/macro", json={"macro": "LOOP 200\n  A 1s"})
     assert connected.post("/api/press", json={"buttons": ["b"]}).status_code == 429
@@ -146,7 +147,7 @@ def test_waiting_input_is_discarded_when_the_connection_is_lost(
 
 
 def test_clear_discards_waiting_input_so_that_new_input_is_accepted(
-    connected: ApiClient, switches: Switches
+    *, connected: ApiClient, switches: Switches
 ) -> None:
     connected.post("/api/press", json={"buttons": ["a"], "duration": 60})
     assert connected.post("/api/clear").status_code == 202
@@ -157,7 +158,7 @@ def test_clear_discards_waiting_input_so_that_new_input_is_accepted(
 
 
 def test_clear_without_a_connection_does_nothing(
-    api: StartApi, switches: Switches
+    *, api: StartApi, switches: Switches
 ) -> None:
     with api() as client:
         response = client.post("/api/clear")
@@ -175,7 +176,7 @@ def test_clear_without_a_connection_does_nothing(
     ],
 )
 def test_invalid_press_returns_422(
-    connected: ApiClient, switches: Switches, body: dict[str, object]
+    *, connected: ApiClient, switches: Switches, body: dict[str, object]
 ) -> None:
     sent_before = len(switches.sent)
     response = connected.post("/api/press", json=body)
@@ -192,7 +193,7 @@ def test_invalid_press_returns_422(
     ],
 )
 def test_invalid_stick_returns_422(
-    connected: ApiClient, body: dict[str, object]
+    *, connected: ApiClient, body: dict[str, object]
 ) -> None:
     assert connected.post("/api/stick", json=body).status_code == 422
 

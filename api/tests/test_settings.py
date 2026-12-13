@@ -19,7 +19,7 @@ from switch2_controller_api.settings import Settings
     ],
 )
 def test_invalid_value_is_rejected(
-    monkeypatch: pytest.MonkeyPatch, name: str, value: str
+    *, monkeypatch: pytest.MonkeyPatch, name: str, value: str
 ) -> None:
     monkeypatch.setenv(name, value)
     with pytest.raises(ValidationError):
@@ -41,7 +41,7 @@ def test_allowed_hosts_are_comma_separated_and_ignore_case_and_a_trailing_dot(
 
 
 def test_state_directory_is_the_one_systemd_gives(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    *, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     # unit の StateDirectory= を、systemd は環境変数 STATE_DIRECTORY で渡す
     monkeypatch.setenv("STATE_DIRECTORY", str(tmp_path))

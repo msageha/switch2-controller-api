@@ -1,4 +1,5 @@
-"""controller の process が、失敗の理由を /api/status の error に渡す形。
+"""
+controller の process が、失敗の理由を /api/status の error に渡す形。
 
 controller の process は Bluetooth のアダプタと Switch が無いと公開の入口から動かせないので、command manager が controller
 ごとに作るもの (nuxbt.nuxbt.ControllerServer) をこの process で作って動かし、BlueZ を偽物にする。API は controller の

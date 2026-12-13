@@ -1,4 +1,4 @@
-from typing import Annotated, Any
+from typing import Annotated, Any, cast
 
 from fastapi import APIRouter, Depends, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidateAs
@@ -23,7 +23,7 @@ from switch2_controller_api.settings import BLUETOOTH_ADDRESS_PATTERN
 
 
 def _controller(request: Request) -> Controller:
-    return request.app.state.controller
+    return cast("Controller", request.app.state.controller)
 
 
 type ControllerDep = Annotated[Controller, Depends(_controller)]
@@ -191,7 +191,8 @@ def status(controller: ControllerDep) -> StatusResponse:
     },
 )
 def pair(controller: ControllerDep) -> StatusResponse:
-    """今の接続を切ってペアリングを待つ (mode は pairing)。Switch 2 で「コントローラー」→「持ちかた/順番を変える」を開くと接続される。
+    """
+    今の接続を切ってペアリングを待つ (mode は pairing)。Switch 2 で「コントローラー」→「持ちかた/順番を変える」を開くと接続される。
 
     最初に接続した Switch を再接続の対象にする。それまでは今の対象を残し、待ち受けが落ちたら作り直す。
     """
@@ -226,9 +227,10 @@ def pair(controller: ControllerDep) -> StatusResponse:
     },
 )
 def reconnect(
-    controller: ControllerDep, body: ReconnectRequest | None = None
+    *, controller: ControllerDep, body: ReconnectRequest | None = None
 ) -> StatusResponse:
-    """再接続の対象の Switch へ接続し直し、mode を reconnect に戻す。body は省略できる。
+    """
+    再接続の対象の Switch へ接続し直し、mode を reconnect に戻す。body は省略できる。
 
     switch_address を渡すと、その Switch を再接続の対象にする。
     link key を保存している Switch (API が使うアダプタでのペアリングで API が受け取った key か、BlueZ が保存した key がある
@@ -249,7 +251,7 @@ def disconnect(controller: ControllerDep) -> StatusResponse:
 
 
 @router.post("/press", status_code=202, tags=["input"], responses=_INPUT_NOT_ACCEPTED)
-def press(controller: ControllerDep, body: PressRequest) -> QueuedResponse:
+def press(*, controller: ControllerDep, body: PressRequest) -> QueuedResponse:
     return QueuedResponse(
         macro_id=controller.send_macro(
             press_macro(body.buttons, duration=body.duration)
@@ -258,19 +260,20 @@ def press(controller: ControllerDep, body: PressRequest) -> QueuedResponse:
 
 
 @router.post("/stick", status_code=202, tags=["input"], responses=_INPUT_NOT_ACCEPTED)
-def stick(controller: ControllerDep, body: StickRequest) -> QueuedResponse:
+def stick(*, controller: ControllerDep, body: StickRequest) -> QueuedResponse:
     macro = stick_macro(body.stick, x=body.x, y=body.y, duration=body.duration)
     return QueuedResponse(macro_id=controller.send_macro(macro))
 
 
 @router.post("/macro", status_code=202, tags=["input"], responses=_INPUT_NOT_ACCEPTED)
-def macro(controller: ControllerDep, body: MacroRequest) -> QueuedResponse:
+def macro(*, controller: ControllerDep, body: MacroRequest) -> QueuedResponse:
     return QueuedResponse(macro_id=controller.send_macro(body.macro))
 
 
 @router.post("/clear", status_code=202, response_class=Response, tags=["input"])
 def clear(controller: ControllerDep) -> Response:
-    """実行中と待ち行列の入力を捨て、押している入力を離す。接続は保つ。
+    """
+    実行中と待ち行列の入力を捨て、押している入力を離す。接続は保つ。
 
     Switch に接続していなければ何もしない (積んだ入力は切断のときに捨てている)。
     """
