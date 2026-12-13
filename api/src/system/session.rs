@@ -428,20 +428,8 @@ impl<'a> Server<'a> {
             };
             self.take_commands();
             self.protocol.process(reply.map(|length| &buffer[..length]));
-            let (input, finished) = self.input.advance();
-            if let Some(input) = input {
+            if let Some(input) = self.input.start_cycle() {
                 self.protocol.set_input(&input);
-            }
-            let player = self.protocol.player;
-            if finished.is_some() || player != reported_player {
-                reported_player = player;
-                let finished_at = SystemClock.now();
-                self.shared.update(|state| {
-                    state.player = player;
-                    if let Some(id) = finished {
-                        state.finished_input = Some((id, finished_at));
-                    }
-                });
             }
             let report = self.protocol.take_report();
             let unchanged = cached_report.is_some_and(|cached| cached[..] == report[3..]);
@@ -451,6 +439,7 @@ impl<'a> Server<'a> {
                         cached_report = Some(report[3..].try_into().expect("the report has a body"));
                         tick = 0;
                     }
+                    // 送る余地が無い。入力の行を進めずに、次の周期に同じ入力を送り直す
                     Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => continue,
                     Err(error) => {
                         debug!("connection lost during send: {error}");
@@ -461,6 +450,19 @@ impl<'a> Server<'a> {
                         continue;
                     }
                 }
+            }
+            // 行の終わりと完了は、この周期の入力を送れた (前と同じ report で、送らなくてよかった) 後に決める
+            let finished = self.input.finish_cycle();
+            let player = self.protocol.player;
+            if finished.is_some() || player != reported_player {
+                reported_player = player;
+                let finished_at = SystemClock.now();
+                self.shared.update(|state| {
+                    state.player = player;
+                    if let Some(id) = finished {
+                        state.finished_input = Some((id, finished_at));
+                    }
+                });
             }
             tick += 1;
         }

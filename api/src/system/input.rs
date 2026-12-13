@@ -67,8 +67,8 @@ impl InputQueue {
         self.step.as_ref().is_some_and(|step| step.active)
     }
 
-    /// 1 周期を進め、report に入れる入力と、この周期で実行し終えた macro の ID を返す。
-    pub fn advance(&mut self) -> (Option<ControllerInput>, Option<String>) {
+    /// この周期の report に入れる入力。実行している行が無ければ、次の行を始める。
+    pub fn start_cycle(&mut self) -> Option<ControllerInput> {
         if self.step.is_none() {
             // 実行している macro が終わってから次の macro を始める
             if self.current.as_ref().is_none_or(|(_, steps)| steps.is_empty())
@@ -88,11 +88,13 @@ impl InputQueue {
                 });
             }
         }
-        let Some(step) = &self.step else {
-            return (None, None);
-        };
-        let input = step.active.then_some(step.input);
-        // 経過は入力を当てた後に読み直す。0 秒の行は、始めた周期のうちに終える
+        self.step.as_ref().filter(|step| step.active).map(|step| step.input)
+    }
+
+    /// [`Self::start_cycle`] の入力を Switch へ送った後に呼び、書いた秒数を過ぎた行を終える。この周期で実行し終えた macro が
+    /// あれば、その ID を返す。
+    pub fn finish_cycle(&mut self) -> Option<String> {
+        let step = self.step.as_ref()?;
         let elapsed = step
             .started_at
             .map_or(f64::INFINITY, |started_at| started_at.elapsed().as_secs_f64());
@@ -109,9 +111,9 @@ impl InputQueue {
             && self.reported_finished.as_ref() != Some(id)
         {
             self.reported_finished = Some(id.clone());
-            return (input, Some(id.clone()));
+            return Some(id.clone());
         }
-        (input, None)
+        None
     }
 }
 
