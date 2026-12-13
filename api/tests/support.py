@@ -120,6 +120,17 @@ class Switches:
         controller.setdefault("first_connection", address)
         controller.update(state="connected", last_connection=address, player_number=1)
 
+    def lose_connection(self) -> None:
+        """
+        今の controller と Switch の接続が切れ、nuxbt が同じ process で再接続を始める (nuxbt は切断を検知するたびに接続の番号を
+        進める)。
+        """
+        controller = self._controller_state()
+        controller.update(
+            state="reconnecting",
+            connection=cast("int", controller.get("connection", 0)) + 1,
+        )
+
     def listen(self) -> None:
         """今の controller が、Switch からの接続の待ち受けに移る (nuxbt は再接続に失敗すると待ち受ける)。"""
         self._controller_state()["state"] = "connecting"

@@ -1,9 +1,11 @@
 /**
- * API (`api/src/switch2_controller_api/api.py`) の呼び出し。
- *
- * 型は API の schema に合わせて手で書く。API は import の時点で D-Bus の library を要るので、手元 (macOS) では
- * OpenAPI を書き出して型を生成できない。
+ * API (`api/src/switch2_controller_api/api.py`) の呼び出し。型は API の OpenAPI (`openapi.json`) から作る
+ * (`schema.d.ts`、`pnpm run generate`)。
  */
+
+import type { components } from "@/api/schema";
+
+type Schemas = components["schemas"];
 
 /**
  * 応答が止まったときに画面が待ち続けないよう、どの要求にも期限を付ける。controller を作り直している間は、
@@ -97,54 +99,11 @@ function parseOrNull(text: string): unknown {
   }
 }
 
-export type ConnectionState =
-  | "disconnected"
-  | "initializing"
-  | "connecting"
-  | "reconnecting"
-  | "connected"
-  | "crashed";
-
-export type ConnectionMode = "reconnect" | "pairing" | "stopped";
-
-export type Button =
-  | "a"
-  | "b"
-  | "x"
-  | "y"
-  | "l"
-  | "r"
-  | "zl"
-  | "zr"
-  | "plus"
-  | "minus"
-  | "home"
-  | "capture"
-  | "l3"
-  | "r3"
-  | "up"
-  | "down"
-  | "left"
-  | "right";
-
-export type Stick = "left" | "right";
-
-export interface BluetoothStatus {
-  adapter_address: string | null;
-  switch_paired: boolean | null;
-  switch_bonded: boolean | null;
-  switch_connected: boolean | null;
-}
-
-export interface Status {
-  state: ConnectionState;
-  mode: ConnectionMode;
-  switch_address: string | null;
-  error: string | null;
-  player: number | null;
-  pending_input_seconds: number;
-  bluetooth: BluetoothStatus | null;
-}
+export type ConnectionState = Schemas["ConnectionState"];
+export type ConnectionMode = Schemas["ConnectionMode"];
+export type Button = Schemas["Button"];
+export type Stick = Schemas["Stick"];
+export type Status = Schemas["StatusResponse"];
 
 export class ApiError extends Error {
   /** API から応答を得られなかった失敗 (通信断・期限切れ) は 0。 */
@@ -205,7 +164,9 @@ export async function reconnect(switchAddress: string | null): Promise<void> {
   await request(
     "POST",
     "/api/reconnect",
-    switchAddress === null ? {} : { body: { switch_address: switchAddress } },
+    switchAddress === null
+      ? {}
+      : { body: { switch_address: switchAddress } satisfies Schemas["ReconnectRequest"] },
   );
 }
 
@@ -213,14 +174,22 @@ export async function disconnect(): Promise<void> {
   await request("POST", "/api/disconnect");
 }
 
-export async function press(buttons: readonly Button[], duration: number): Promise<void> {
-  await request("POST", "/api/press", { body: { buttons, duration } });
+export async function press(
+  buttons: Button[],
+  duration: number,
+  inputEpoch: string,
+): Promise<void> {
+  const body = { buttons, duration, input_epoch: inputEpoch } satisfies Schemas["PressRequest"];
+  await request("POST", "/api/press", { body });
 }
 
-export async function runMacro(macro: string): Promise<void> {
-  await request("POST", "/api/macro", { body: { macro } });
+export async function runMacro(macro: string, inputEpoch: string): Promise<void> {
+  const body = { macro, input_epoch: inputEpoch } satisfies Schemas["MacroRequest"];
+  await request("POST", "/api/macro", { body });
 }
 
-export async function clearInput(): Promise<void> {
-  await request("POST", "/api/clear");
+/** inputEpoch のときだけ止める (違えば 409)。 */
+export async function clearInput(inputEpoch: string): Promise<void> {
+  const body = { input_epoch: inputEpoch } satisfies Schemas["ClearRequest"];
+  await request("POST", "/api/clear", { body });
 }

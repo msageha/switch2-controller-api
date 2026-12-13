@@ -62,3 +62,5 @@
 __pycache__/
 *.py[cod]
 .DS_Store
+# web/src/api/openapi.json から作る (web/ の pnpm run generate)
+/web/src/api/schema.d.ts

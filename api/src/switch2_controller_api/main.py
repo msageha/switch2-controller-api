@@ -20,6 +20,7 @@ from switch2_controller_api.errors import (
     AlreadyConnectedError,
     InputBacklogError,
     NotConnectedError,
+    StaleInputEpochError,
 )
 from switch2_controller_api.settings import settings
 from switch2_controller_api.web import WebFiles
@@ -161,8 +162,9 @@ async def invalid_request(_: Request, exc: RequestValidationError) -> JSONRespon
 
 @app.exception_handler(NotConnectedError)
 @app.exception_handler(AlreadyConnectedError)
+@app.exception_handler(StaleInputEpochError)
 async def connection_conflict(
-    _: Request, exc: NotConnectedError | AlreadyConnectedError
+    _: Request, exc: NotConnectedError | AlreadyConnectedError | StaleInputEpochError
 ) -> JSONResponse:
     return JSONResponse(status_code=409, content={"detail": str(exc)})
 
