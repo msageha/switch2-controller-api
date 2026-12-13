@@ -29,7 +29,8 @@ class Settings(BaseSettings):
         allow_inf_nan=False,
         description=(
             "Switch に接続できないときに controller を作り直す間隔 (秒、10 以上)。"
-            "link key のある Switch へはこちらから再接続し、無い Switch には待ち受けを作り直す (待ち受けている間は作り直さない)"
+            "link key のある Switch へはこちらから再接続し (失敗した直後は 10 秒の間隔から始め、続けて失敗するたびに倍にして"
+            "この値まで延ばす)、無い Switch には待ち受けを作り直す (待ち受けている間は作り直さない)"
         ),
     )
     state_directory: Path | None = Field(

@@ -55,6 +55,10 @@ _RECONNECTING_TIMEOUT = 90.0
 # 切るほか、kernel も controller の process が終わった後に切る (起動し直す前の API の controller を含む) ので、切った時刻は
 # 分からない。こちらから接続するときは毎回、接続が無いことを確かめてからこの秒数を待つ
 _DELAY_AFTER_DISCONNECT = 2.0
+# こちらからの再接続の試行が失敗した直後の、次の試行までの間隔。続けて失敗するたびに倍にし、RETRY_INTERVAL まで延ばす。
+# 試行の成否は時間帯で大きく変わり、続けて試すと通ることがあるので、失敗の直後は早く試し直す。試行の間に開く待ち受けが
+# 本体からの接続を受けられるよう、RETRY_INTERVAL の下限 (settings の retry_interval) より短くしない
+_FIRST_RECONNECT_RETRY_INTERVAL = 10.0
 # 実行を待つ入力がこの秒数分を超えている間は、新しい入力を受け付けない。nuxbt は受け取った入力を上限なく溜めるので、
 # 実行より速く送り続けると、入力が遅れ続け、controller の process の memory が増え続ける。1 つの入力はこの秒数より長くてよい
 MAX_PENDING_INPUT_SECONDS = 60.0
@@ -254,8 +258,9 @@ class Controller:
 
     再接続の対象は、ペアリングで接続した Switch か、``reconnect`` で渡した address。
     ペアリングで決まった link key を kernel から受け取って残す (Switch 2 はペアリングで No Bonding を指定するので、kernel は
-    接続が切れると key を消し、BlueZ も保存しない)。対象の key をこの API か BlueZ が持つときは、こちらから一定の間隔で
-    再接続を試す。key が無いときは、こちらから接続しても認証できないので、待ち受けを続けて本体からの再接続・再ペアリングを待つ。
+    接続が切れると key を消し、BlueZ も保存しない)。対象の key をこの API か BlueZ が持つときは、こちらから再接続を試し続ける
+    (失敗した直後は短い間隔で試し直し、続けて失敗するたびに retry_interval まで延ばす)。key が無いときは、こちらから接続しても
+    認証できないので、待ち受けを続けて本体からの再接続・再ペアリングを待つ。
     ``state_directory`` を渡すと、再接続の対象と mode と、対象の link key をそこに残し、次に作ったときに使う。
     ``switch_address`` は、残した対象が無いとき (最初の起動等) の対象にする。
 
@@ -323,6 +328,8 @@ class Controller:
         self._mode = ConnectionMode.RECONNECT if saved is None else saved.mode
         self._retry_interval = retry_interval
         self._next_retry = 0.0
+        # こちらからの次の再接続の試行が失敗したときに、その次の試行までに待つ秒数
+        self._reconnect_retry_interval = _FIRST_RECONNECT_RETRY_INTERVAL
         self._error: str | None = None
         # 送った順の、完了を確かめていない入力と、それを送った接続 (controller の index と接続の番号)。
         # controller の process は、切断と作り直しで積んだ入力を捨てる
@@ -397,6 +404,8 @@ class Controller:
             self._switch_address = address
             self._mode = ConnectionMode.RECONNECT
             self._save_target()
+            # 接続し直すよう頼まれたときは、それまでに失敗が続いていても、失敗の直後から早く試し直す
+            self._reconnect_retry_interval = _FIRST_RECONNECT_RETRY_INTERVAL
             self._attach(reconnect_address=address if bonded else None)
 
     def disconnect(self) -> None:
@@ -533,9 +542,14 @@ class Controller:
             self._switch_address = paired
             self._mode = ConnectionMode.RECONNECT
         state = _connection_state(details, self._switch_address)
-        # 失敗の理由は、作り直した後も接続するまで残す
+        # 失敗の理由は作り直した後も接続するまで残し、再接続の試行の間隔は接続するまで延ばし続ける
         if state is ConnectionState.CONNECTED:
             self._error = None
+            # 接続の後に切れたら、接続する前の失敗で延ばした間隔を待たずに試し直す。作り直しの間は最初の間隔より詰めない
+            self._next_retry = min(
+                self._next_retry, time.monotonic() + _FIRST_RECONNECT_RETRY_INTERVAL
+            )
+            self._reconnect_retry_interval = _FIRST_RECONNECT_RETRY_INTERVAL
         elif state is ConnectionState.CRASHED:
             self._error = _crash_reason(details)
         return details, state
@@ -561,6 +575,8 @@ class Controller:
 
     def _attach(self, *, reconnect_address: str | None) -> None:
         self._detach()
+        # 待ち受けと、作り終えられなかったとき (アダプタを使えない等) は、RETRY_INTERVAL の後に作り直す
+        retry_interval = self._retry_interval
         try:
             adapter = self._adapter = find_adapter()
             if (target := self._switch_address) is not None:
@@ -578,13 +594,20 @@ class Controller:
                 adapter_path=adapter.path,
                 reconnect_address=reconnect_address,
             )
+            if reconnect_address is not None:
+                retry_interval = min(
+                    self._reconnect_retry_interval, self._retry_interval
+                )
+                self._reconnect_retry_interval = min(
+                    retry_interval * 2, self._retry_interval
+                )
         except AdapterUnavailableError as e:
             self._error = str(e)
             raise
         finally:
-            # 次に作り直すのは、作り終えてから RETRY_INTERVAL の後。作成に長くかかっても (bluetoothd が応答しない等)、
+            # 次に作り直すのは、作り終えてから retry_interval の後。作成に長くかかっても (bluetoothd が応答しない等)、
             # 作り直しの間に要求が lock を取れる時間を残す
-            self._next_retry = time.monotonic() + self._retry_interval
+            self._next_retry = time.monotonic() + retry_interval
 
     def _detach(self) -> None:
         if self._index is None:
