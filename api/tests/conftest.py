@@ -8,12 +8,14 @@ Bluetooth の向こう側の偽物は support.py にある。
 import asyncio
 import os
 import socket
+import tempfile
 import threading
 from collections.abc import Generator
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager
 from pathlib import Path
 
 import dbus
+import hypothesis
 import pytest
 
 import switch2_controller_api.controller
@@ -30,10 +32,17 @@ from tests.support import (
     FakeManagement,
     FakeNuxbt,
     StartApi,
+    StartConnectedApi,
+    StartFreshApi,
     Switches,
     status,
     wait_until,
 )
+
+# property-based のテストは入力ごとに API の thread と event loop を起動し、その時間は CI の負荷で大きく揺れるので、1 つの入力に
+# かかった時間では失敗させない。失敗した入力は、出力された blob を @reproduce_failure に渡して再現する
+hypothesis.settings.register_profile("api", deadline=None, print_blob=True)
+hypothesis.settings.load_profile("api")
 
 
 @pytest.fixture(autouse=True)
@@ -74,6 +83,12 @@ def notify_socket(
 @pytest.fixture
 def api_settings(*, monkeypatch: pytest.MonkeyPatch, state_directory: Path) -> None:
     """API の設定を、テストを実行する環境の環境変数によらず既定値にし、再接続の対象を ``state_directory`` に残させる。"""
+    _use_default_settings(monkeypatch, state_directory=state_directory)
+
+
+def _use_default_settings(
+    monkeypatch: pytest.MonkeyPatch, *, state_directory: Path
+) -> None:
     for name, field in Settings.model_fields.items():
         monkeypatch.setattr(settings, name, field.default)
     monkeypatch.setattr(settings, "state_directory", state_directory)
@@ -81,6 +96,11 @@ def api_settings(*, monkeypatch: pytest.MonkeyPatch, state_directory: Path) -> N
 
 @pytest.fixture
 def switches(monkeypatch: pytest.MonkeyPatch) -> Switches:
+    return _install_fakes(monkeypatch)
+
+
+def _install_fakes(monkeypatch: pytest.MonkeyPatch) -> Switches:
+    """Bluetooth の向こう側と時計を偽物にし、その状態を返す。"""
     world = Switches(clock=Clock())
 
     def create_nuxbt(**_: object) -> FakeNuxbt:
@@ -114,28 +134,72 @@ def api(
 ) -> StartApi:
     """API を起動する context manager を返す。キーワード引数で設定を変える。続けて 2 回使うと、API が起動し直したときを確かめられる。"""
 
-    @contextmanager
-    def start(**setting_values: object) -> Generator[ApiClient]:
-        for name, value in setting_values.items():
-            monkeypatch.setattr(settings, name, value)
-        with asyncio.Runner() as runner:
-            lifespan = app.router.lifespan_context(app)
-            runner.run(lifespan.__aenter__())
-            client = ApiClient(runner)
-            try:
-                yield client
-            finally:
-                client.close()
-                runner.run(lifespan.__aexit__(None, None, None))
+    def start(**setting_values: object) -> AbstractContextManager[ApiClient]:
+        return _running_api(monkeypatch, **setting_values)
 
     return start
+
+
+@contextmanager
+def _running_api(
+    monkeypatch: pytest.MonkeyPatch, **setting_values: object
+) -> Generator[ApiClient]:
+    for name, value in setting_values.items():
+        monkeypatch.setattr(settings, name, value)
+    with asyncio.Runner() as runner:
+        lifespan = app.router.lifespan_context(app)
+        runner.run(lifespan.__aenter__())
+        client = ApiClient(runner)
+        try:
+            yield client
+        finally:
+            client.close()
+            runner.run(lifespan.__aexit__(None, None, None))
 
 
 @pytest.fixture
 def connected(*, api: StartApi, switches: Switches) -> Generator[ApiClient]:
     """ペアリングで Switch 2 と接続した API。偽の MGMT は link key を知らせないので、API は対象の key を持たない。"""
     with api() as client:
-        assert client.post("/api/pair").status_code == 202
-        switches.connect(PAIRED_SWITCH)
-        wait_until(lambda: status(client)["switch_address"] == PAIRED_SWITCH)
+        _pair_with_switch_2(client, switches=switches)
         yield client
+
+
+def _pair_with_switch_2(client: ApiClient, *, switches: Switches) -> None:
+    assert client.post("/api/pair").status_code == 202
+    switches.connect(PAIRED_SWITCH)
+    wait_until(lambda: status(client)["switch_address"] == PAIRED_SWITCH)
+
+
+@contextmanager
+def _fresh_api(**setting_values: object) -> Generator[tuple[ApiClient, Switches]]:
+    """新しい偽物・既定の設定・state directory で API を起動する。キーワード引数で設定を変える。"""
+    with (
+        pytest.MonkeyPatch.context() as monkeypatch,
+        tempfile.TemporaryDirectory() as state_directory,
+    ):
+        switches = _install_fakes(monkeypatch)
+        _use_default_settings(monkeypatch, state_directory=Path(state_directory))
+        with _running_api(monkeypatch, **setting_values) as client:
+            yield client, switches
+
+
+# property-based のテストは、生成した入力ごとに、前の入力が残した状態 (偽の Switch に起きたこと・実行を待つ入力) の無い
+# API を使う。function scope の fixture は入力の間で作り直されないので、呼ぶたびに作り直す関数を session scope で渡す
+@pytest.fixture(scope="session")
+def start_fresh_api() -> StartFreshApi:
+    """``api`` と同じく API を起動する context manager を、呼ぶたびに新しい偽物・設定・state directory で作る。"""
+    return _fresh_api
+
+
+@pytest.fixture(scope="session")
+def start_connected_api() -> StartConnectedApi:
+    """``connected`` と同じく Switch 2 と接続した API を、呼ぶたびに新しい偽物・設定・state directory で起動する。"""
+
+    @contextmanager
+    def start() -> Generator[tuple[ApiClient, Switches]]:
+        with _fresh_api() as (client, switches):
+            _pair_with_switch_2(client, switches=switches)
+            yield client, switches
+
+    return start

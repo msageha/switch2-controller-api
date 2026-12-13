@@ -460,6 +460,11 @@ class ApiClient:
 
 # conftest.py の api fixture が返す、API を起動する context manager
 type StartApi = Callable[..., AbstractContextManager[ApiClient]]
+# conftest.py の start_fresh_api・start_connected_api fixture が返す、API と偽物の状態を新しく作る context manager
+type StartFreshApi = Callable[..., AbstractContextManager[tuple[ApiClient, Switches]]]
+type StartConnectedApi = Callable[
+    [], AbstractContextManager[tuple[ApiClient, Switches]]
+]
 
 
 def status(client: ApiClient) -> dict[str, Any]:

@@ -43,6 +43,7 @@ build = [
 # テスト (tests/) の道具。mise run check-runtime が、本番と同じ手順で作った venv に版と hash で足して実行する
 test = [
   "httpx>=0.28",
+  "hypothesis>=6.170",
   "pytest>=9",
 ]
 

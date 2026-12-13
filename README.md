@@ -62,11 +62,11 @@ API は bluetoothd の起動 (bluez の更新による起動し直しを含む) 
 
 `/etc/switch2-controller-api.env` に環境変数で書き、`sudo systemctl restart switch2-controller-api` で反映します。値に誤りがあると API は起動せず、restart が失敗します。理由は `journalctl -u switch2-controller-api` に出ます。
 
-| 変数             | 既定値 | 説明                                                                                                                                                                                                                                                                       |
-| ---------------- | ------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `SWITCH_ADDRESS` | (なし) | 再接続の対象を残していないとき (最初の起動等) に対象にする Switch の Bluetooth アドレス。対象を残した後は、`/api/pair` と `/api/reconnect` で替え、この設定は使わない (「接続」)                                                                                           |
-| `RETRY_INTERVAL` | `60`   | Switch に接続できないときに controller を作り直す間隔 (秒、10 以上)。link key のある Switch へはこちらから再接続し (失敗した直後は 10 秒の間隔から始め、続けて失敗するたびに倍にしてこの値まで延ばす)、無い Switch には待ち受けを作り直す (待ち受けている間は作り直さない) |
-| `ALLOWED_HOSTS`  | (なし) | IP アドレスと `localhost` のほかに受け付ける、API の URL のホスト名 (例: `switch2.local`)。カンマで区切り、port は付けない。ここに無い名前で接続すると `400`                                                                                                               |
+| 変数             | 既定値 | 説明                                                                                                                                                                                                                                                                              |
+| ---------------- | ------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `SWITCH_ADDRESS` | (なし) | 再接続の対象を残していないとき (最初の起動等) に対象にする Switch の Bluetooth アドレス (`AA:BB:CC:DD:EE:FF` のように、16 進 2 桁を `:` で区切って 6 つ並べる。大文字と小文字は問わない)。対象を残した後は、`/api/pair` と `/api/reconnect` で替え、この設定は使わない (「接続」) |
+| `RETRY_INTERVAL` | `60`   | Switch に接続できないときに controller を作り直す間隔 (秒、10 以上)。link key のある Switch へはこちらから再接続し (失敗した直後は 10 秒の間隔から始め、続けて失敗するたびに倍にしてこの値まで延ばす)、無い Switch には待ち受けを作り直す (待ち受けている間は作り直さない)        |
+| `ALLOWED_HOSTS`  | (なし) | IP アドレスと `localhost` のほかに受け付ける、API の URL のホスト名 (例: `switch2.local`)。カンマで区切り、ホスト名だけを書く (port・scheme・path は付けない)。名前の前後の空白は無視し、大文字と小文字と末尾の dot は区別しない。ここに無い名前で接続すると `400`                |
 
 ## 使い方
 
@@ -132,9 +132,9 @@ curl -X POST http://<host>:8000/api/clear
 
 macro は、1 行に同時に入れる入力と、それを続ける秒数を書きます (例: `A B 0.1s`、`L_STICK@+100-050 0.5s`、待つだけなら `0.2s`)。
 
-- 入力の名前は `A` `B` `X` `Y` `L` `R` `ZL` `ZR` `PLUS` `MINUS` `HOME` `CAPTURE` `L_STICK_PRESS` `R_STICK_PRESS` `DPAD_UP` `DPAD_DOWN` `DPAD_LEFT` `DPAD_RIGHT` です。スティックは `L_STICK@` / `R_STICK@` の後に x と y (右・上が正) を符号付きの 3 桁で書きます。
+- 入力の名前は `A` `B` `X` `Y` `L` `R` `ZL` `ZR` `PLUS` `MINUS` `HOME` `CAPTURE` `L_STICK_PRESS` `R_STICK_PRESS` `DPAD_UP` `DPAD_DOWN` `DPAD_LEFT` `DPAD_RIGHT` です。スティックは `L_STICK@` / `R_STICK@` の後に x と y (右・上が正) を符号付きの 3 桁で書きます。1 行に同じボタンを重ねて書くと 1 回書いたのと同じで、同じスティックを重ねて書くと後に書いた値を使います。
 - `LOOP <回数>` は続く行を回数 (0〜99999) だけ繰り返し、`HOLD <入力>` は続く行の間その入力を押し続けます (前後に、その入力だけを押す 0.05 秒の行が入ります)。同じスティックを `HOLD` と続く行の両方で指定すると、続く行の値を使います。続く行は `LOOP`・`HOLD` の行より深く字下げ (空白かタブ) し、同じ段の行は同じ字下げにします。入れ子は 16 段までです。
-- `#` で始まる行はコメントとして無視します。改行は LF か CRLF に限り、コメント以外の行は、表示できる ASCII 文字とタブに限ります。
+- 語は空白かタブで区切ります (いくつ続けてもかまいません)。行末の空白・タブと、空の行は無視します。`#` で始まる行 (前に字下げがあってもかまいません) はコメントとして無視します。改行は LF か CRLF に限り、コメント以外の行は、表示できる ASCII 文字とタブに限ります。
 - 秒数は小数 3 桁・1 行 60 秒まで、スティックの値は ±100 までです。
 - 最後の行で入力を押したままなら、続けて送った入力と 1 回の長押しにつながらないよう、0.05 秒離す行を足します。`LOOP` と `HOLD` を展開した後の行数は、足した行を含めて 1〜10,000 行です。
 
@@ -151,7 +151,7 @@ mise install  # mise.lock で固定した版のツールを入れ、git hook (pr
 
 main を checkout したままの `git commit` は hook が止めるので、作業はブランチで行います。commit 時の hook は整形 (dprint・ruff・Biome)・lint (ruff・モジュール間の依存の import-linter・型の ty・web UI の型の astro check と Biome・shellcheck・jactionlint・zizmor・typos)・staged の差分の secret スキャン (gitleaks)・commit message の検査 (commitlint、Conventional Commits) を行います。CI (`.github/workflows/`) は PR ごとに同じ hook を全ファイルに実行し、x86_64 と arm64 の Debian 13 の container で本番と同じ手順による依存の build・import・テスト (`mise run check-runtime`)、全履歴の secret スキャン、PR タイトルの検査も行います。
 
-テスト (`api/tests/`) は、API に HTTP の要求を送って確かめます (uvicorn の `Server` で起動するものを含む)。Bluetooth の向こう側にあたる、nuxbt が起動する process (controller を管理する process、ペアリングを承認する agent、状態を共有する Manager、controller ごとの process) と、bluetoothd との D-Bus の接続 (`dbus.SystemBus`)、link key の受け取りと kernel への戻し・接続の切断に使う kernel の Bluetooth の管理 interface (MGMT) は偽物に置き換えるので、Switch とアダプタは要りません。HTTP から作れない controller の process の失敗と、設定の検証は、それぞれの入口 (`api/tests/test_controller_process.py`・`api/tests/test_settings.py`) から確かめます。unit の起動コマンド (uvicorn の CLI) と、nuxbt の process の起動・agent の BlueZ への登録 (D-Bus と GLib の main loop) は、テストを通らず、deploy の最後の確認で確かめます。MGMT の命令と event は、テストも deploy の確認も通らないので、実機で確かめます。nuxbt が依存する dbus-python と PyGObject は Linux でしか build できないので、手元の検査 (`mise run lint`) はそれらと、同じく native library の要る pycairo・evdev を除いた依存で行い (dbus と gi の型は検査しません)、テストは `mise run check-runtime` (CI と同じく Debian 13 で root) で実行します。
+テスト (`api/tests/`) は、API に HTTP の要求を送って確かめます (uvicorn の `Server` で起動するものを含む)。Bluetooth の向こう側にあたる、nuxbt が起動する process (controller を管理する process、ペアリングを承認する agent、状態を共有する Manager、controller ごとの process) と、bluetoothd との D-Bus の接続 (`dbus.SystemBus`)、link key の受け取りと kernel への戻し・接続の切断に使う kernel の Bluetooth の管理 interface (MGMT) は偽物に置き換えるので、Switch とアダプタは要りません。HTTP から作れない controller の process の失敗と、設定の検証は、それぞれの入口 (`api/tests/test_controller_process.py`・`api/tests/test_settings.py`) から確かめます。macro の書式・入力の値の範囲・設定・`Host` と `Origin` の検査のように、どの入力でも成り立つと定めたものは、[Hypothesis](https://hypothesis.readthedocs.io/) で生成した入力で確かめます。失敗すると、その入力を再現する `@reproduce_failure(...)` をテストの出力に出すので、テスト関数に付けて実行し直します。unit の起動コマンド (uvicorn の CLI) と、nuxbt の process の起動・agent の BlueZ への登録 (D-Bus と GLib の main loop) は、テストを通らず、deploy の最後の確認で確かめます。MGMT の命令と event は、テストも deploy の確認も通らないので、実機で確かめます。nuxbt が依存する dbus-python と PyGObject は Linux でしか build できないので、手元の検査 (`mise run lint`) はそれらと、同じく native library の要る pycairo・evdev を除いた依存で行い (dbus と gi の型は検査しません)、テストは `mise run check-runtime` (CI と同じく Debian 13 で root) で実行します。
 
 web UI の開発サーバーは、deploy した host の API を `API_URL` に渡して起動します (API は Linux の Bluetooth を使うので、手元では動きません)。`http://127.0.0.1:4321/static/` を開くと、`/api` への要求はその API へ送られ、画面の操作は実際の Switch に届きます。
 
