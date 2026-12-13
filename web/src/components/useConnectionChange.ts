@@ -1,6 +1,5 @@
 import { useState } from "react";
 
-import type { Status } from "@/api/client";
 import type { InputQueue } from "@/components/useInputQueue";
 import { describeError, type ErrorDescription } from "@/lib/terms";
 
@@ -14,7 +13,7 @@ export interface ConnectionChange {
   /** 変えた後の状態を読むまでは true。その間の表示は操作の前の接続のままなので、入力を受け付けない。 */
   changing: boolean;
   /** 操作を、それまでに押した入力の後に送り、状態を読み直す。送っている最中は何もしない。 */
-  run: (action: ConnectionAction, request: () => Promise<Status>) => void;
+  run: (action: ConnectionAction, request: () => Promise<void>) => void;
 }
 
 /**
@@ -40,7 +39,7 @@ export function useConnectionChange({
   const [error, setError] = useState<ErrorDescription | null>(null);
   const [changedAfter, setChangedAfter] = useState<number | null>(null);
 
-  const run = async (action: ConnectionAction, request: () => Promise<Status>) => {
+  const run = async (action: ConnectionAction, request: () => Promise<void>) => {
     if (pending !== null) {
       return;
     }

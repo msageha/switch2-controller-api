@@ -31,7 +31,7 @@ flowchart LR
 DEPLOY_HOST=<user>@<host> mise run deploy
 ```
 
-送るのは git で追跡している file と、それから手元で build した web UI (`web/`) で、未 commit の変更も含みます。web UI は API の package の `static/` に置き、API と一緒に入ります。新しく作った file は `git add` してから実行します。送った revision (`git describe --always`、未 commit の変更があれば `-dirty` を付ける) と、送った中身の tree の hash (未 commit の変更の中身も見分けられる) は、接続先の `/opt/switch2-controller-api/.venv/REVISION` に残ります。
+送るのは git で追跡している file (未 commit の変更を含みます) と、それから手元でビルドした web UI (`web/`) です。web UI は API の package の `static/` に置き、API と一緒に入ります。新しく作った file は `git add` してから実行します。送った revision (`git describe --always`、未 commit の変更があれば `-dirty` を付ける) と、送った中身の tree の hash (未 commit の変更の中身も見分けられる) は、接続先の `/opt/switch2-controller-api/.venv/REVISION` に残ります。
 
 `deploy/install.sh` が接続先で次を行います。
 
@@ -199,7 +199,7 @@ Debian 13 で root として実行する (apt で build 用のパッケージを
 DEPLOY_HOST (ssh の接続先) に API を入れて起動し直し、要求に応えるまで確かめる。
 
 接続先は Debian 13 で、Bluetooth のアダプタを持ち、ssh のユーザーがパスワードなしで sudo を使えること。
-送るのは git で追跡している file (未 commit の変更を含む) で、送った revision と中身の tree の hash を接続先の /opt/switch2-controller-api/.venv/REVISION に残す。
+送るのは git で追跡している file (未 commit の変更を含む) と、それから手元でビルドした web UI で、送った revision と中身の tree の hash を接続先の /opt/switch2-controller-api/.venv/REVISION に残す。
 
 ## `dev-web`
 

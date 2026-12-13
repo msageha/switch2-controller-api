@@ -2,10 +2,9 @@ import type { ReactNode } from "react";
 
 import type { Button } from "@/api/client";
 import { AnalogStick } from "@/components/AnalogStick";
+import type { InputQueue } from "@/components/useInputQueue";
 import { type PressBinding, usePressChord } from "@/components/usePressChord";
 import { BUTTON_NAMES } from "@/lib/terms";
-
-type Send = (label: string, action: () => Promise<void>) => Promise<void>;
 
 type Bind = (button: Button) => PressBinding;
 
@@ -17,7 +16,6 @@ const SHOULDER_BACK = "h-[calc(var(--u)*0.85)] w-[calc(var(--u)*2)] text-[calc(v
 const SHOULDER_FRONT = "h-[calc(var(--u)*0.85)] w-[calc(var(--u)*2.5)] text-[calc(var(--u)*0.36)]";
 const CENTER = "flex gap-[max(calc(var(--u)*0.1),0.5rem)] self-start @[36rem]:col-start-4";
 
-/** Pro Controller の HOME ボタンの家の絵。 */
 function HomeIcon() {
   return (
     <svg aria-hidden="true" className="size-[55%]" fill="currentColor" viewBox="0 0 24 24">
@@ -26,7 +24,6 @@ function HomeIcon() {
   );
 }
 
-/** Pro Controller のキャプチャーボタンの、四角に丸の絵。 */
 function CaptureIcon() {
   return (
     <svg aria-hidden="true" className="size-[55%]" fill="none" viewBox="0 0 24 24">
@@ -117,7 +114,7 @@ export function ControllerPanel({
   epoch,
   enabled,
 }: {
-  send: Send;
+  send: InputQueue["send"];
   /** 入力を捨てた回数。押し始めたときと離したときで違えば (止めた・接続が変わった)、離しても送らない。 */
   epoch: () => number;
   /** 入力を受け付けるか。受け付けない間は押し始めを受け付けず、押している途中の操作も忘れる。 */

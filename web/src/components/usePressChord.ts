@@ -8,15 +8,15 @@ import {
   useState,
 } from "react";
 
-import { type Button, press, runMacro, tiltStick } from "@/api/client";
-import { hapticTap, secondsBetween } from "@/components/gesture";
-import { type Input, macroLines, type Press, segmentsOf } from "@/lib/pressTimeline";
+import { type Button, press, runMacro, type Stick } from "@/api/client";
+import type { InputQueue } from "@/components/useInputQueue";
+import { type Input, macroOf, type Press } from "@/lib/pressTimeline";
 import { BUTTON_NAMES } from "@/lib/terms";
-
-type Send = (label: string, action: () => Promise<void>) => Promise<void>;
 
 /** 押下と解放を伝えない起動 (支援技術の click) で押す秒数。押していた長さを測れないため。 */
 const ACTIVATION_SECONDS = 0.1;
+/** 押し始めたときの振動の長さ (ms)。指に押したことを伝えるだけの、気づく最小限の長さにする。 */
+const HAPTIC_MILLISECONDS = 8;
 
 /** 押下と、送った結果の表示に使う名前。 */
 interface NamedPress extends Press {
@@ -30,28 +30,6 @@ interface Session {
   epoch: number;
   /** どれかが取り消された。いつ離すつもりだったか分からないので、この集まり全体を送らない。 */
   canceled: boolean;
-}
-
-/** 集まりを、入力の組が 1 つなら press・stick で、途中で変わったなら押した順と長さを macro の行で送る。 */
-function requestFor(presses: readonly Press[]): (() => Promise<void>) | null {
-  const segments = segmentsOf(presses);
-  const [only] = segments;
-  if (only === undefined) {
-    return null;
-  }
-  if (segments.length === 1) {
-    const seconds = secondsBetween(0, only.milliseconds);
-    const buttons = only.inputs.flatMap((item) => (item.kind === "button" ? [item.button] : []));
-    if (buttons.length === only.inputs.length) {
-      return () => press(buttons, seconds);
-    }
-    const [input] = only.inputs;
-    if (only.inputs.length === 1 && input?.kind === "stick") {
-      return () => tiltStick(input.stick, { x: input.x, y: input.y, duration: seconds });
-    }
-  }
-  const macro = segments.flatMap(macroLines).join("\n");
-  return () => runMacro(macro);
 }
 
 /** Space・Enter で押す。キーボードでも、押していた長さを入力の秒数にする。 */
@@ -71,7 +49,11 @@ export interface PressBinding {
 }
 
 export interface PressChord {
-  /** ボタンの要素に付ける handler。 */
+  /**
+   * キーで倒しているスティックと、その値。押したボタンと同じく、離す・取り消す・捨てるとすぐに消える
+   * (指で倒している間は、離すまで値が決まらないので入らない)。
+   */
+  heldTilts: ReadonlyMap<Stick, { x: number; y: number }>;
   bind: (button: Button) => PressBinding;
   /** 指 (key) で押し始めた。スティックのように離すまで入力が決まらなければ、input は null。 */
   down: (key: string, name: string, input: Input | null) => void;
@@ -99,8 +81,13 @@ export interface PressChord {
  * enabled が false の間は押し始めを受け付けず、押している途中のものも忘れる。無効にした fieldset の中のボタンにも、
  * ブラウザはポインターのイベントを届ける。
  */
-export function usePressChord(send: Send, epoch: () => number, enabled: boolean): PressChord {
+export function usePressChord(
+  send: InputQueue["send"],
+  epoch: () => number,
+  enabled: boolean,
+): PressChord {
   const [held, setHeld] = useState<ReadonlySet<Button>>(new Set());
+  const [heldTilts, setHeldTilts] = useState<PressChord["heldTilts"]>(new Map());
   // 押している指・キー (pointer:<id>・key:<対象>:<キー>) と、その押下
   const pressing = useRef(new Map<string, NamedPress>());
   const session = useRef<Session | null>(null);
@@ -111,12 +98,16 @@ export function usePressChord(send: Send, epoch: () => number, enabled: boolean)
 
   const showHeld = useCallback(() => {
     const buttons = new Set<Button>();
+    const tilts = new Map<Stick, { x: number; y: number }>();
     for (const { input } of pressing.current.values()) {
       if (input?.kind === "button") {
         buttons.add(input.button);
+      } else if (input?.kind === "stick") {
+        tilts.set(input.stick, { x: input.x, y: input.y });
       }
     }
     setHeld(buttons);
+    setHeldTilts(tilts);
   }, []);
 
   const finish = useCallback(() => {
@@ -125,14 +116,14 @@ export function usePressChord(send: Send, epoch: () => number, enabled: boolean)
     if (finished === null || finished.canceled || finished.epoch !== epoch()) {
       return;
     }
-    const request = requestFor(finished.presses);
-    if (request === null) {
+    const macro = macroOf(finished.presses);
+    if (macro === null) {
       return;
     }
     const names = [
       ...new Set(finished.presses.flatMap((item) => (item.input === null ? [] : [item.name]))),
     ];
-    send(names.join(" + "), request);
+    send(names.join(" + "), () => runMacro(macro));
   }, [send, epoch]);
 
   const forget = useCallback(() => {
@@ -168,7 +159,10 @@ export function usePressChord(send: Send, epoch: () => number, enabled: boolean)
       session.current.presses.push(item);
       pressing.current.set(key, item);
       showHeld();
-      hapticTap();
+      // 振動できない端末 (iOS の Safari 等) には vibrate が無い
+      if ("vibrate" in navigator) {
+        navigator.vibrate(HAPTIC_MILLISECONDS);
+      }
     },
     [epoch, forget, showHeld],
   );
@@ -276,5 +270,5 @@ export function usePressChord(send: Send, epoch: () => number, enabled: boolean)
     "data-held": held.has(button) || undefined,
   });
 
-  return { bind, down, up, cancel, keyDown, activate };
+  return { heldTilts, bind, down, up, cancel, keyDown, activate };
 }

@@ -74,7 +74,9 @@ function Panels({
     <div
       className={`grid flex-1 gap-6 lg:grid-cols-[20rem_minmax(0,1fr)] lg:items-start ${mobile && showController ? "items-end" : "items-start"}`}
     >
-      {!mobile && <ConnectionPanel change={change} className="card" status={status} />}
+      {!mobile && (
+        <ConnectionPanel change={change} className="card" stale={failed} status={status} />
+      )}
       <div className="flex min-w-0 flex-col gap-3">
         {/* 状態を読めないときは、前に読んだ状態から案内を出さない */}
         {!failed && (
@@ -189,7 +191,9 @@ export function Dashboard() {
       </Workspace>
       {mobile && (
         <Sheet onClose={() => setConnectionOpen(false)} open={connectionOpen} title="接続">
-          {status !== null && <ConnectionPanel change={change} status={status} />}
+          {status !== null && (
+            <ConnectionPanel change={change} stale={error !== null} status={status} />
+          )}
         </Sheet>
       )}
       <InputToast queue={queue} />

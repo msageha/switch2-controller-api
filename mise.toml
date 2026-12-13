@@ -138,7 +138,7 @@ description = """
 DEPLOY_HOST (ssh の接続先) に API を入れて起動し直し、要求に応えるまで確かめる。
 
 接続先は Debian 13 で、Bluetooth のアダプタを持ち、ssh のユーザーがパスワードなしで sudo を使えること。
-送るのは git で追跡している file (未 commit の変更を含む) で、送った revision と中身の tree の hash を接続先の /opt/switch2-controller-api/.venv/REVISION に残す。
+送るのは git で追跡している file (未 commit の変更を含む) と、それから手元でビルドした web UI で、送った revision と中身の tree の hash を接続先の /opt/switch2-controller-api/.venv/REVISION に残す。
 """
 run = '''
 #!/usr/bin/env bash

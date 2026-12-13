@@ -10,8 +10,8 @@ export interface InputFailure {
 }
 
 export interface InputQueue {
-  /** 直近に受け付けられた入力の名前と、受け付けた順の連番 (同じ名前が続いても、新しく受け付けたと分かるように)。 */
-  accepted: { label: string; sequence: number } | null;
+  /** 直近に受け付けられた入力の名前。受け付けるたびに新しいオブジェクトにする (同じ名前が続いても、新しく受け付けたと分かるように)。 */
+  accepted: { label: string } | null;
   /** 直近の失敗。後の入力が受け付けられても、dismiss するまで残す。 */
   failure: InputFailure | null;
   /** 送るのを待っている入力の数 (送っている最中のものを含む)。 */
@@ -68,7 +68,7 @@ export function useInputQueue(): InputQueue {
             return;
           }
           await action();
-          setAccepted((previous) => ({ label, sequence: (previous?.sequence ?? 0) + 1 }));
+          setAccepted({ label });
         } catch (cause) {
           // API が受け付けたかが分からない。続けて送ると、受け付けていた場合に後の入力が先に積まれうるので、
           // この入力と一緒に積んだ入力を捨てる (捨てた後に積み直した入力は、その後に押したものなので送る)
@@ -95,12 +95,20 @@ export function useInputQueue(): InputQueue {
 
   // 止める要求は、後で discard されても捨てない
   // すぐに送って実行中の入力を止め、送っている最中の入力の後にもう一度送る。送っている最中の入力の応答が遅れても
-  // 止めるのを待たせず、その入力が止めた後に受け付けられても止める
+  // 止めるのを待たせず、その入力が止めた後に受け付けられても止める。2 回目は 1 回目の応答も待ってから送る
+  // (1 回目の処理が遅れると、止めた後に押した入力を後から消すため)
   const stop = useCallback(
     (label: string, action: () => Promise<void>) => {
       discard();
-      action().catch(() => undefined);
-      return enqueue(label, action, { discardable: false });
+      const immediate = action().catch(() => undefined);
+      return enqueue(
+        label,
+        async () => {
+          await immediate;
+          await action();
+        },
+        { discardable: false },
+      );
     },
     [discard, enqueue],
   );

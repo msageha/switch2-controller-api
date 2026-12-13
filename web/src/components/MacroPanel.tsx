@@ -1,8 +1,7 @@
 import { useEffect, useId, useState } from "react";
 
 import { runMacro } from "@/api/client";
-
-type Send = (label: string, action: () => Promise<void>) => Promise<void>;
+import type { InputQueue } from "@/components/useInputQueue";
 
 /** 書きかけの macro を、再読み込みしても残すための localStorage のキー。 */
 const DRAFT_KEY = "switch2-controller:macro-draft";
@@ -40,7 +39,7 @@ function withDraftStorage<T>(operation: (storage: Storage) => T): T | undefined 
 }
 
 /** 複数の入力を、間の秒数ごと 1 回で送る macro。書式の誤りは API が行番号付きで返し、入力の結果に出る。 */
-export function MacroPanel({ send }: { send: Send }) {
+export function MacroPanel({ send }: { send: InputQueue["send"] }) {
   const [macro, setMacro] = useState("");
   // 送り終えるまで次を受け付けない。続けて押すと同じ macro が 2 回積まれ、Switch で 2 回実行される
   const [sending, setSending] = useState(false);

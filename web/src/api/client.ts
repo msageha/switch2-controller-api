@@ -97,11 +97,6 @@ function parseOrNull(text: string): unknown {
   }
 }
 
-/** 応答の形は API の response model が決めるので、ここでは検査しない。 */
-async function requestStatus(...args: Parameters<typeof request>): Promise<Status> {
-  return JSON.parse(await request(...args));
-}
-
 export type ConnectionState =
   | "disconnected"
   | "initializing"
@@ -196,37 +191,30 @@ export class ApiError extends Error {
   }
 }
 
-export function fetchStatus(signal: AbortSignal): Promise<Status> {
-  return requestStatus("GET", "/api/status", { signal });
+/** 応答の形は API の response model が決めるので、ここでは検査しない。 */
+export async function fetchStatus(signal: AbortSignal): Promise<Status> {
+  return JSON.parse(await request("GET", "/api/status", { signal }));
 }
 
-/** 接続を変える操作は、どれも変えた後の状態を返す。 */
-export function pair(): Promise<Status> {
-  return requestStatus("POST", "/api/pair");
+export async function pair(): Promise<void> {
+  await request("POST", "/api/pair");
 }
 
 /** switchAddress を省くと、今の再接続の対象へ接続し直す。 */
-export function reconnect(switchAddress: string | null): Promise<Status> {
-  return requestStatus(
+export async function reconnect(switchAddress: string | null): Promise<void> {
+  await request(
     "POST",
     "/api/reconnect",
     switchAddress === null ? {} : { body: { switch_address: switchAddress } },
   );
 }
 
-export function disconnect(): Promise<Status> {
-  return requestStatus("POST", "/api/disconnect");
+export async function disconnect(): Promise<void> {
+  await request("POST", "/api/disconnect");
 }
 
 export async function press(buttons: readonly Button[], duration: number): Promise<void> {
   await request("POST", "/api/press", { body: { buttons, duration } });
-}
-
-export async function tiltStick(
-  stick: Stick,
-  { x, y, duration }: { x: number; y: number; duration: number },
-): Promise<void> {
-  await request("POST", "/api/stick", { body: { stick, x, y, duration } });
 }
 
 export async function runMacro(macro: string): Promise<void> {

@@ -9,7 +9,7 @@ import { BUTTON_NAMES } from "@/lib/terms";
 const FULL_TILT = 100;
 /** 倒した量がこれより小さければ、倒さずに押し込んだものとする。指を置いたときのぶれを倒した入力にしない。 */
 const DEAD_ZONE = 20;
-/** ノブを動かせる距離の、土台の直径に対する割合。ノブの直径 (土台の 56%) と合わせて、ノブが土台からはみ出さない値にする。 */
+/** いっぱいに倒すのに要る指の移動量と、そのときにノブを動かす距離の、土台の直径に対する割合。 */
 const TRAVEL_RATIO = 0.3;
 /** ノブの直径の、土台の直径に対する割合 (クラスの inset-[22%])。 */
 const KNOB_RATIO = 0.56;
@@ -84,8 +84,11 @@ export function AnalogStick({
   /** コントローラーの中で並べる場所。 */
   className: string;
 }) {
-  const [tilt, setTilt] = useState<Tilt | null>(null);
+  // 指で倒している量。キーで倒している量は chord が持つ
+  const [dragTilt, setDragTilt] = useState<Tilt | null>(null);
   const gesture = useRef<PointerGesture | null>(null);
+  const keyTilt = chord.heldTilts.get(stick);
+  const tilt = dragTilt ?? keyTilt ?? null;
   const stickName = stick === "left" ? "左スティック" : "右スティック";
   const pressButton = stick === "left" ? "l3" : "r3";
   const knobLabel = stick === "left" ? "L" : "R";
@@ -93,7 +96,7 @@ export function AnalogStick({
   useEffect(() => {
     if (!enabled) {
       gesture.current = null;
-      setTilt(null);
+      setDragTilt(null);
     }
   }, [enabled]);
 
@@ -120,7 +123,7 @@ export function AnalogStick({
 
   const onPointerDown = (event: PointerEvent<HTMLButtonElement>) => {
     // 無効にした fieldset の中でも、ブラウザはポインターのイベントを届ける
-    if (event.button !== 0 || gesture.current !== null || !enabled) {
+    if (event.button !== 0 || gesture.current !== null || keyTilt !== undefined || !enabled) {
       return;
     }
     event.currentTarget.setPointerCapture(event.pointerId);
@@ -131,7 +134,7 @@ export function AnalogStick({
       travel: event.currentTarget.getBoundingClientRect().width * TRAVEL_RATIO,
       tilting: false,
     };
-    setTilt({ x: 0, y: 0 });
+    setDragTilt({ x: 0, y: 0 });
     // 倒すか押し込むかは離すまで決まらない
     chord.down(`pointer:${event.pointerId}`, stickName, null);
   };
@@ -142,7 +145,7 @@ export function AnalogStick({
       return;
     }
     const next = pointerTilt(event, current);
-    setTilt(next);
+    setDragTilt(next);
     if (Math.hypot(next.x, next.y) >= DEAD_ZONE) {
       current.tilting = true;
     }
@@ -154,7 +157,7 @@ export function AnalogStick({
       return;
     }
     gesture.current = null;
-    setTilt(null);
+    setDragTilt(null);
     chord.up(`pointer:${event.pointerId}`, settleOf(pointerTilt(event, current), current));
   };
 
@@ -162,7 +165,7 @@ export function AnalogStick({
   const onPointerLost = (event: PointerEvent<HTMLButtonElement>) => {
     if (gesture.current?.pointerId === event.pointerId) {
       gesture.current = null;
-      setTilt(null);
+      setDragTilt(null);
       chord.cancel(`pointer:${event.pointerId}`);
     }
   };
@@ -180,8 +183,11 @@ export function AnalogStick({
     if (direction === undefined) {
       return;
     }
-    if (enabled && !event.repeat) {
-      setTilt(direction);
+    // 倒している間は別の向きを受け付けない。重ねると、送る値 (API は後に押した向きを使う) と、先に離したときの
+    // ノブの見た目が食い違う
+    if ((gesture.current !== null || keyTilt !== undefined) && !event.repeat) {
+      event.preventDefault();
+      return;
     }
     chord.keyDown(stick, event, `${stickName} (${directionName(direction)})`, {
       kind: "stick",
@@ -190,18 +196,10 @@ export function AnalogStick({
     });
   };
 
-  // 見た目を戻し、Space で click させない
+  // Space で click させない
   const onKeyUp = (event: KeyboardEvent<HTMLButtonElement>) => {
     if (PRESS_KEYS.includes(event.key)) {
       event.preventDefault();
-    } else if (ARROW_KEYS[event.key] !== undefined && gesture.current === null) {
-      setTilt(null);
-    }
-  };
-
-  const onBlur = () => {
-    if (gesture.current === null) {
-      setTilt(null);
     }
   };
 
@@ -209,7 +207,6 @@ export function AnalogStick({
     <button
       aria-label={`${stickName}。指でずらした向きに、離すまで倒します。動かさずに押すと押し込みます。矢印キーでも倒せます`}
       className={`relative size-[calc(var(--u)*3)] touch-none select-none rounded-full bg-[radial-gradient(circle_at_50%_40%,#cbd5e1,#94a3b8_70%,#64748b)] shadow-[inset_0_4px_10px_rgb(0_0_0/0.35)] [perspective:20rem] disabled:cursor-not-allowed disabled:opacity-40 dark:bg-[radial-gradient(circle_at_50%_40%,#64748b,#334155_70%,#1e293b)] ${className}`}
-      onBlur={onBlur}
       // 押下と解放を伝えない起動 (支援技術の click) は、押し込みを押していなければ短く押す
       onClick={(event) => chord.activate(pressButton, event)}
       // 長押しで出るメニューを出さない

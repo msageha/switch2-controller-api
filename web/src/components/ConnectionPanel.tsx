@@ -1,4 +1,4 @@
-import { useId, useState } from "react";
+import { type ReactNode, useId, useState } from "react";
 
 import { disconnect, pair, reconnect, type Status } from "@/api/client";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
@@ -25,7 +25,7 @@ function yesNo(value: boolean | null): string {
   return value ? "はい" : "いいえ";
 }
 
-function Row({ term, children }: { term: string; children: React.ReactNode }) {
+function Row({ term, children }: { term: string; children: ReactNode }) {
   return (
     <div className="flex justify-between gap-4 border-slate-200 border-b py-1.5 last:border-b-0 dark:border-slate-800">
       <dt className="text-slate-600 dark:text-slate-300">{term}</dt>
@@ -76,10 +76,13 @@ function ActionRow({
 /** 接続の状態と、接続を変える操作 (つなぎ直す・ペアリング・接続を切る)。 */
 export function ConnectionPanel({
   status,
+  stale,
   change,
   className = "",
 }: {
   status: Status;
+  /** 今の状態を読めず、status は最後に読めたもの。 */
+  stale: boolean;
   /** 接続を変える操作の、送っている最中の操作と直近の失敗と、送る関数。 */
   change: ConnectionChange;
   /** 置く場所での見た目 (サイドバーでは card)。 */
@@ -90,7 +93,7 @@ export function ConnectionPanel({
   const [address, setAddress] = useState("");
   const addressId = useId();
 
-  const run = (action: ConnectionAction, request: () => Promise<Status>) => {
+  const run = (action: ConnectionAction, request: () => Promise<void>) => {
     setConfirming(null);
     change.run(action, request);
   };
@@ -111,6 +114,8 @@ export function ConnectionPanel({
           </p>
         </div>
       </div>
+      {/* 読めない理由は画面の上に出すので、ここでは読み上げを重ねない */}
+      {stale ? <p className="alert">今の状態を読めません。表示は最後に読めた状態です。</p> : null}
       {status.error !== null && (
         <p className="alert" role="alert">
           <ErrorText

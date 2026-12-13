@@ -1,5 +1,4 @@
-/* class を探す範囲を src/ に限る。既定の自動検出は .gitignore を読むので、.gitignore の無い場所でのビルド
-   (mise run deploy が git archive で取り出した一式) では lockfile なども走査して、手元のビルドと違う CSS になる。 */
+/* class を探す範囲を src/ に限る。既定の自動検出は src/ の外 (設定ファイル等) の語からも、使わない CSS を作る。 */
 @import "tailwindcss" source("../");
 
 /* 色は OS のダークモードの設定に従う (Tailwind の dark: は prefers-color-scheme)。 */
@@ -36,10 +35,6 @@
 @layer components {
   .card {
     @apply flex flex-col gap-4 rounded-2xl bg-white p-4 shadow-sm sm:p-5 dark:bg-slate-900;
-  }
-
-  .card-title {
-    @apply font-bold text-lg;
   }
 
   /* 補足の文字。背景に対して十分なコントラストを保つ濃さにする。 */
