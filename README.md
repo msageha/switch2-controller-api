@@ -1,7 +1,7 @@
 # Switch 2 Controller API
 
 Linux の Bluetooth アダプタで Pro Controller を模し、Nintendo Switch 2 にボタンとスティックの入力を HTTP で送る API です。
-Pro Controller の模倣は [nuxbt](https://github.com/hannahbee91/nuxbt) が行い、この API は接続の管理と入力の受け付けを担います。
+API は Rust で書いた 1 つの実行ファイルで、Pro Controller の模倣 ([nuxbt](https://github.com/hannahbee91/nuxbt) の実装を移植したもの)、接続の管理、入力の受け付けを担います。
 同じ port でブラウザ向けの画面 (web UI) も配信し、スマホやパソコンのブラウザから、Pro Controller と同じ配置のボタンとスティックで操作でき、ボタンの順番と長さを書いたマクロ (macro) も送れます。
 
 ```mermaid
@@ -9,7 +9,7 @@ flowchart LR
     browser([ブラウザ]) -- "web UI (/static/)" --> api[switch2-controller-api]
     browser -- "HTTP (REST)" --> api
     client([HTTP client]) -- "HTTP (REST)" --> api
-    api -- "nuxbt / BlueZ" --> adapter[Bluetooth アダプタ]
+    api -- "BlueZ (D-Bus)・kernel (L2CAP・MGMT)" --> adapter[Bluetooth アダプタ]
     adapter -- "Bluetooth Classic (HID)" --> switch[(Switch 2)]
 ```
 
@@ -18,31 +18,31 @@ flowchart LR
 
 ## 動かす環境
 
-- x86_64 か arm64 (64-bit) の Debian 13 と、Bluetooth Classic (BR/EDR) に対応したアダプタ 1 つ。32-bit の ARM では、nuxbt の依存 (PyQt6) に入れられる wheel が無いので動きません。BLE は使いません。アダプタが複数あると、API は BlueZ の path の順で最初のアダプタ (通常は `hci0`) を使います。ホストの起動や抜き差しで `hci` の番号が入れ替わると、ペアリングしたアダプタと食い違います。
+- x86_64 か arm64 (64-bit) の Debian 13 と、Bluetooth Classic (BR/EDR) に対応したアダプタ 1 つ。deploy は x86_64 と arm64 向けの実行ファイルだけを作るので、32-bit の ARM では動きません。BLE は使いません。アダプタが複数あると、API は BlueZ の path の順で最初のアダプタ (通常は `hci0`) を使います。ホストの起動や抜き差しで `hci` の番号が入れ替わると、ペアリングしたアダプタと食い違います。
 - input plugin が HID の L2CAP の PSM を先に取らないよう、BlueZ の plugin をすべて外して bluetoothd を動かすので、ほかの Bluetooth 機器 (キーボード等) と同じホストでは使えません。専用の VM などで動かします。API は再接続の対象の link key を持っていれば、controller を作るたびに、kernel が持つアダプタの link key をその key だけに置き換えるので、BlueZ が key を保存したほかの機器は、bluetoothd が起動し直すまで認証できません (「接続」)。
 - アダプタの firmware はホストに入れておきます。deploy は入れません。たとえば Realtek のアダプタは、Debian の `firmware-realtek` (apt の `non-free-firmware`) が要ります。
 - LXC などネットワーク名前空間を分けたコンテナでは動きません。カーネルは Bluetooth のソケットをホストのネットワーク名前空間でしか作らせないためです。
 
 ## デプロイ
 
-手元で `mise install` をしてから、ssh の接続先を `DEPLOY_HOST` に渡して実行します。deploy は web UI を手元でビルドするので、手元が Linux (Debian 等) なら、mise が入れる node が読む `libatomic1` を apt で入れておきます。ssh に tty を割り当てずに sudo を実行するので、接続先のユーザーはパスワードなしで sudo を使える必要があります。
+手元で `mise install` をしてから、ssh の接続先を `DEPLOY_HOST` に渡して実行します。deploy は API の実行ファイル (接続先の CPU 向けの、musl の静的な binary) と web UI を手元でビルドします。手元が Linux (Debian 等) なら、mise が入れる node が読む `libatomic1` と、Rust の build script を link する `gcc` を apt で入れておきます。ssh に tty を割り当てずに sudo を実行するので、接続先のユーザーはパスワードなしで sudo を使える必要があります。
 
 ```bash
 DEPLOY_HOST=<user>@<host> mise run deploy
 ```
 
-送るのは git で追跡している file (未 commit の変更を含みます) と、それから手元でビルドした web UI (`web/`) です。web UI は API の package の `static/` に置き、API と一緒に入ります。新しく作った file は `git add` してから実行します。送った revision (`git describe --always`、未 commit の変更があれば `-dirty` を付ける) と、送った中身の tree の hash (未 commit の変更の中身も見分けられる) は、接続先の `/opt/switch2-controller-api/.venv/REVISION` に残ります。
+送るのは、git で追跡している file (未 commit の変更を含みます) からビルドした API の実行ファイルと web UI (`web/`) と、`deploy/` の file です。web UI は実行ファイルと同じ directory の `static/` に置きます。新しく作った file は `git add` してから実行します。送った revision (`git describe --always`、未 commit の変更があれば `-dirty` を付ける) と、送った中身の tree の hash (未 commit の変更の中身も見分けられる) は、接続先の `/opt/switch2-controller-api/current/REVISION` に残ります。
 
 `deploy/install.sh` が接続先で次を行います。
 
-1. BlueZ と、依存の build に要るパッケージを apt で入れる
-2. `api/uv.lock` で固定した依存の venv を `/opt/switch2-controller-api/venvs/` の下に新しく作る。依存は `api/pyproject.toml` の index (`https://pypi.flatt.tech/simple/`) から取得する
-3. 新しい版を import でき、今の設定 (`/etc/switch2-controller-api.env`) を受け付けることを確かめる
+1. BlueZ を apt で入れる
+2. 実行ファイルと web UI を `/opt/switch2-controller-api/releases/` の下の新しい directory に置く
+3. 新しい版が動き、今の設定 (`/etc/switch2-controller-api.env`) を受け付けることを確かめる
 4. bluetoothd を plugin なしで起動する drop-in (`deploy/bluetooth-override.conf` を `/etc/systemd/system/bluetooth.service.d/switch2-controller-api.conf` に置く) と、API の systemd unit (`deploy/switch2-controller-api.service`) を入れる
-5. API を止めて `/opt/switch2-controller-api/.venv` (symlink) を新しい venv に向け直し、起動する
-6. API が `/api/health` に応え、5 秒後も起動し直さずに応えることを確かめてから、前の venv を消す
+5. API を止めて `/opt/switch2-controller-api/current` (symlink) を新しい版に向け直し、起動する
+6. API が `/api/health` に応え、5 秒後も起動し直さずに応えることを確かめてから、前の版を消す
 
-API を止める (5) 前に失敗すると、稼働中の API はそのまま動き、新しい venv は消します (4 の後なら、drop-in と unit は新しい版になります)。止めた後に失敗すると (起動しない、bluetoothd を起動し直せない等)、unit の状態と journal を出し、前に確かめた版があれば、そこへ戻す command (`.venv` を向け直して restart する) も出します。前の venv は `venvs/` に残り、drop-in と unit は新しい版のまま残ります。手元の deploy を中断しても、接続先の deploy は続くことがあります (続いている間は、次の deploy が lock で失敗します)。結果は接続先で、`/opt/switch2-controller-api/.venv/REVISION` (動いている版)、`.venv/VERIFIED` の有無 (確かめ終えた版にだけある)、`systemctl status switch2-controller-api` で確かめます。
+API を止める (5) 前に失敗すると、稼働中の API はそのまま動き、新しい版は消します (4 の後なら、drop-in と unit は新しい版になります)。止めた後に失敗すると (起動しない、bluetoothd を起動し直せない等)、unit の状態と journal を出し、前に確かめた版があれば、そこへ戻す command (`current` を向け直して restart する) も出します。前の版は `releases/` に残り、drop-in と unit は新しい版のまま残ります。手元の deploy を中断しても、接続先の deploy は続くことがあります (続いている間は、次の deploy が lock で失敗します)。結果は接続先で、`/opt/switch2-controller-api/current/REVISION` (動いている版)、`current/VERIFIED` の有無 (確かめ終えた版にだけある)、`systemctl status switch2-controller-api` で確かめます。
 
 API は `http://<host>:8000` で待ち受けます。ブラウザで `http://<host>:8000/` を開くと web UI (`/static/`) に移ります。Swagger UI は `/docs` です。
 
@@ -52,9 +52,9 @@ API は `http://<host>:8000` で待ち受けます。ブラウザで `http://<ho
 - `POST` で、`Origin` が API の URL と違う要求 (`403`)。curl など `Origin` を付けない client と、web UI・`/docs` の Swagger UI からの要求は通ります。
 - body が 1 MiB を超える要求 (`413`)。
 
-reverse proxy の後ろに置くときは、proxy に `Host` を変えずに渡させ (nginx なら `proxy_set_header Host $http_host;`)、その名前を `ALLOWED_HOSTS` に書きます。proxy が TLS を終える (ブラウザで https で開く) なら、proxy に `X-Forwarded-Proto` を付けさせます (nginx なら `proxy_set_header X-Forwarded-Proto $scheme;`)。API がこの header を使うのは、uvicorn の `FORWARDED_ALLOW_IPS` (既定は `127.0.0.1`) の address から届いた要求だけなので、proxy が別の host にあれば、その IP アドレスを `/etc/switch2-controller-api.env` の `FORWARDED_ALLOW_IPS` に書きます。この header を使えないと、API は要求を http と見なし、https の `Origin` を付けた `POST` を `403` で断ります。
+reverse proxy の後ろに置くときは、proxy に `Host` を変えずに渡させ (nginx なら `proxy_set_header Host $http_host;`)、その名前を `ALLOWED_HOSTS` に書きます。proxy が TLS を終える (ブラウザで https で開く) なら、proxy に `X-Forwarded-Proto` を付けさせます (nginx なら `proxy_set_header X-Forwarded-Proto $scheme;`)。API がこの header を使うのは、`FORWARDED_ALLOW_IPS` (既定は `127.0.0.1`) の address から届いた要求だけなので、proxy が別の host にあれば、その IP アドレスを `/etc/switch2-controller-api.env` の `FORWARDED_ALLOW_IPS` に書きます (「設定」)。この header を使えないと、API は要求を http と見なし、https の `Origin` を付けた `POST` を `403` で断ります。
 
-nuxbt の常駐プロセス (controller を管理する process、ペアリングを承認する agent、process の間で状態を共有する Manager) が終わるか、再接続を見張る処理が止まると、API は非 0 で終了するか unit の watchdog に止められ、systemd が起動し直します。watchdog に止められたときは、止まった箇所として全 thread の traceback を journal に残します。
+再接続を見張る処理が想定外の失敗で止まるか、link key を受け取れなくなると、API は非 0 で終了し、見張る処理が応答しなくなると unit の watchdog に止められ、どちらも systemd が起動し直します。panic で止まったときは、止まった箇所として backtrace を journal に残します。
 
 API は bluetoothd の起動 (bluez の更新による起動し直しを含む) でも起動するので、止めておくときは `sudo systemctl stop` ではなく `sudo systemctl disable --now switch2-controller-api` を使います。
 
@@ -62,11 +62,12 @@ API は bluetoothd の起動 (bluez の更新による起動し直しを含む) 
 
 `/etc/switch2-controller-api.env` に環境変数で書き、`sudo systemctl restart switch2-controller-api` で反映します。値に誤りがあると API は起動せず、restart が失敗します。理由は `journalctl -u switch2-controller-api` に出ます。
 
-| 変数             | 既定値 | 説明                                                                                                                                                                                                                                                                              |
-| ---------------- | ------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `SWITCH_ADDRESS` | (なし) | 再接続の対象を残していないとき (最初の起動等) に対象にする Switch の Bluetooth アドレス (`AA:BB:CC:DD:EE:FF` のように、16 進 2 桁を `:` で区切って 6 つ並べる。大文字と小文字は問わない)。対象を残した後は、`/api/pair` と `/api/reconnect` で替え、この設定は使わない (「接続」) |
-| `RETRY_INTERVAL` | `60`   | Switch に接続できないときに controller を作り直す間隔 (秒、10 以上)。link key のある Switch へはこちらから再接続し (失敗した直後は 10 秒の間隔から始め、続けて失敗するたびに倍にしてこの値まで延ばす)、無い Switch には待ち受けを作り直す (待ち受けている間は作り直さない)        |
-| `ALLOWED_HOSTS`  | (なし) | IP アドレスと `localhost` のほかに受け付ける、API の URL のホスト名 (例: `switch2.local`)。カンマで区切り、ホスト名だけを書く (port・scheme・path は付けない)。名前の前後の空白は無視し、大文字と小文字と末尾の dot は区別しない。ここに無い名前で接続すると `400`                |
+| 変数                  | 既定値      | 説明                                                                                                                                                                                                                                                                              |
+| --------------------- | ----------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `SWITCH_ADDRESS`      | (なし)      | 再接続の対象を残していないとき (最初の起動等) に対象にする Switch の Bluetooth アドレス (`AA:BB:CC:DD:EE:FF` のように、16 進 2 桁を `:` で区切って 6 つ並べる。大文字と小文字は問わない)。対象を残した後は、`/api/pair` と `/api/reconnect` で替え、この設定は使わない (「接続」) |
+| `RETRY_INTERVAL`      | `60`        | Switch に接続できないときに controller を作り直す間隔 (秒、10 以上)。link key のある Switch へはこちらから再接続し (失敗した直後は 10 秒の間隔から始め、続けて失敗するたびに倍にしてこの値まで延ばす)、無い Switch には待ち受けを作り直す (待ち受けている間は作り直さない)        |
+| `ALLOWED_HOSTS`       | (なし)      | IP アドレスと `localhost` のほかに受け付ける、API の URL のホスト名 (例: `switch2.local`)。カンマで区切り、ホスト名だけを書く (port・scheme・path は付けない)。名前の前後の空白は無視し、大文字と小文字と末尾の dot は区別しない。ここに無い名前で接続すると `400`                |
+| `FORWARDED_ALLOW_IPS` | `127.0.0.1` | `X-Forwarded-Proto` を使う接続元 (TLS を終える reverse proxy) の IP アドレスか、範囲 (`192.0.2.0/24` 等)。カンマで区切る。`*` はすべての接続元 (「デプロイ」)                                                                                                                     |
 
 ## 使い方
 
@@ -93,12 +94,12 @@ Switch 2 はペアリングで No Bonding を指定するので、kernel はペ�
 
 対象と `mode` と、対象の link key は `/var/lib/switch2-controller-api/reconnect-target.json` に残し、API が起動し直しても (watchdog などによる自動の起動し直しを含む) 使います。link key があればその Switch を操作できるので、この file と directory は service の user だけが読めます。`/api/disconnect` で止めたこと (`stopped`) も続きます。対象を残していないとき (最初の起動等) は、`SWITCH_ADDRESS` の Switch を対象にします。この file を読めないと API は起動せず、journal にその path を出します。file を消すと、対象と `mode` と link key を忘れて起動します (`mode` は `reconnect`)。書き込めないとき (disk の不具合等) は journal に理由を出し、書けるまで書き直します。対象を替えると、前の対象の link key は file から消えます。アダプタを替えたときは、Switch が新しいアダプタを知らないので `/api/pair` で再ペアリングします。
 
-接続が切れると、nuxbt が同じ Switch へ 2 回まで再接続を試し (`state` は `reconnecting`)、失敗すると待ち受け (`connecting`) に移ります。その後の動きは、再接続の対象の link key を API か BlueZ が持っているか (`/api/status` の `bluetooth.switch_bonded`) で変わります。
+接続が切れると、API が同じ Switch へ 2 回まで再接続を試し (`state` は `reconnecting`)、失敗すると待ち受け (`connecting`) に移ります。その後の動きは、再接続の対象の link key を API か BlueZ が持っているか (`/api/status` の `bluetooth.switch_bonded`) で変わります。
 
 - 持っているとき (ペアリングした Switch): controller を作り直し、こちらから再接続を試します。アダプタによっては、こちらからの接続の多くを Switch が直後に切り、通るかどうかが時間帯で大きく変わるので、失敗した直後は 10 秒の間隔で試し直し、続けて失敗するたびに間隔を倍にして `RETRY_INTERVAL` 秒まで延ばします。試行に失敗して待ち受けに移ってから 10 秒は、本体からの接続を受けられるよう作り直しません。間隔は、Switch に接続したときと `/api/reconnect` を送ったときに 10 秒から数え直します。
 - 持っていないとき (ペアリングの前に `SWITCH_ADDRESS` や `/api/reconnect` で対象を決めた等): こちらからは接続せず、待ち受けを続けて本体からの再接続・再ペアリングを待ちます。こちらから接続しても認証できないためです。本体から接続してこなければ、「持ちかた/順番を変える」を開いて再ペアリングし、ペアリングの手順 3 と同じく `a` を 1 回押して画面を閉じます。
 
-controller の process が落ちると `state` は `crashed` になり、理由を `error` に残します。例外で終わったときは、例外の型と message を `error` に、traceback を journal に残します。`mode` が `pairing` か、再接続の対象があれば、`RETRY_INTERVAL` 秒以内に controller を作り直します。
+controller (Switch と HID で話す処理) が失敗で止まると `state` は `crashed` になり、理由を `error` と journal に残します。`mode` が `pairing` か、再接続の対象があれば、`RETRY_INTERVAL` 秒以内に controller を作り直します。
 
 Switch 2 がスリープ中は再接続できません。Switch 2 のスリープは、この API が模す Switch 1 世代の Pro Controller では解除できないので、本体の電源ボタンか Joy-Con 2・Switch 2 の Pro Controller で解除します。スリープが長いと再接続の試行の間隔は `RETRY_INTERVAL` 秒まで延びているので、解除した後に早くつなぐときは `/api/reconnect` を送ります。こちらから再接続するときは、「持ちかた/順番を変える」の画面を閉じておきます。
 
@@ -116,7 +117,7 @@ Switch 2 がスリープ中は再接続できません。Switch 2 のスリー�
 
 `/api/clear` にも `input_epoch` を付けられます。付けた値が今の値と同じときだけ止め、違えば止めずに `409` を返します (`409` は、値を読んだ後に止められたか接続が替わったことを示し、その後の入力は止めていません)。止めたかが分からない失敗 (応答が届かない・proxy の `502`・`504`) の後は、同じ値で送り直します。前の要求が処理済みなら `409`、まだなら今回の要求で止まり、後から届いた前の要求は値が合わずに何もしません。
 
-実行を待つ入力が 60 秒分を超えている間は、新しい入力を `429` で断り、受け付けられるようになるまでの見込みの秒数を `Retry-After` で返します。待つ秒数は、実行中と待っている入力の各行から見積もります。nuxbt は約 7.6 ms の周期で入力を進めるので、各行は書いた秒数に 1〜2 周期を足した時間で数え、0 秒の行は 1 周期で数えます。今の見込みは `/api/status` の `pending_input_seconds` で分かります。1 つの macro は 60 秒より長くても受け付けます。すぐに次の入力を送るときは、`/api/clear` で待っている入力を捨てます。
+実行を待つ入力が 60 秒分を超えている間は、新しい入力を `429` で断り、受け付けられるようになるまでの見込みの秒数を `Retry-After` で返します。待つ秒数は、実行中と待っている入力の各行から見積もります。API は約 7.6 ms (132 Hz) の周期で入力を進めるので、各行は書いた秒数に 1〜2 周期を足した時間で数え、0 秒の行は 1 周期で数えます。今の見込みは `/api/status` の `pending_input_seconds` で分かります。1 つの macro は 60 秒より長くても受け付けます。すぐに次の入力を送るときは、`/api/clear` で待っている入力を捨てます。
 
 ```bash
 curl -X POST http://<host>:8000/api/press -H 'Content-Type: application/json' -d '{"buttons": ["a"]}'
@@ -146,16 +147,16 @@ macro は 65,536 文字までです。合わない macro には、ほかの検�
 
 ## 開発
 
-[mise](https://mise.jdx.dev/) を使います。API サーバーの Python のプロジェクト (`pyproject.toml`・`uv.lock`・`.python-version`・`src/`・`tests/`) は `api/` の下にあり、Python を扱う `mise run` のタスクは、どこから実行しても `api/` で動きます。web UI は `web/` の下の Astro と React のプロジェクト (pnpm) で、`*-web` のタスクは `web/` で動きます。
+[mise](https://mise.jdx.dev/) を使います。API サーバーの Rust のプロジェクト (`Cargo.toml`・`Cargo.lock`・`src/`・`tests/`) は `api/` の下にあり、Rust を扱う `mise run` のタスクは、どこから実行しても `api/` で動きます。Rust の toolchain は mise が `mise.toml` の版で入れます。web UI は `web/` の下の Astro と React のプロジェクト (pnpm) で、`*-web` のタスクは `web/` で動きます。
 
 ```bash
 mise trust    # このディレクトリの mise.toml を信頼する (初回のみ)
 mise install  # mise.lock で固定した版のツールを入れ、git hook (pre-commit / commit-msg) を登録する
 ```
 
-main を checkout したままの `git commit` は hook が止めるので、作業はブランチで行います。commit 時の hook は整形 (dprint・ruff・Biome)・lint (ruff・モジュール間の依存の import-linter・型の ty・web UI の型の astro check と Biome・shellcheck・jactionlint・zizmor・typos)・staged の差分の secret スキャン (gitleaks)・commit message の検査 (commitlint、Conventional Commits) を行います。CI (`.github/workflows/`) は PR ごとに同じ hook を全ファイルに実行し、x86_64 と arm64 の Debian 13 の container で本番と同じ手順による依存の build・import・テスト (`mise run check-runtime`)、全履歴の secret スキャン、PR タイトルの検査も行います。
+main を checkout したままの `git commit` は hook が止めるので、作業はブランチで行います。commit 時の hook は整形 (dprint・rustfmt・Biome)・lint (clippy・web UI の型の astro check と Biome・shellcheck・jactionlint・zizmor・typos)・staged の差分の secret スキャン (gitleaks)・commit message の検査 (commitlint、Conventional Commits) を行います。CI (`.github/workflows/`) は PR ごとに同じ hook を全ファイルに実行し、x86_64 と arm64 の Debian 13 の container で本番と同じ手順による build・テスト (`mise run check-runtime`)、全履歴の secret スキャン、PR タイトルの検査も行います。
 
-テスト (`api/tests/`) は、API に HTTP の要求を送って確かめます (uvicorn の `Server` で起動するものを含む)。Bluetooth の向こう側にあたる、nuxbt が起動する process (controller を管理する process、ペアリングを承認する agent、状態を共有する Manager、controller ごとの process) と、bluetoothd との D-Bus の接続 (`dbus.SystemBus`)、link key の受け取りと kernel への戻し・接続の切断に使う kernel の Bluetooth の管理 interface (MGMT) は偽物に置き換えるので、Switch とアダプタは要りません。HTTP から作れない controller の process の失敗と、設定の検証は、それぞれの入口 (`api/tests/test_controller_process.py`・`api/tests/test_settings.py`) から確かめます。macro の書式・入力の値の範囲・設定・`Host` と `Origin` の検査のように、どの入力でも成り立つと定めたものは、[Hypothesis](https://hypothesis.readthedocs.io/) で生成した入力で確かめます。失敗すると、その入力を再現する `@reproduce_failure(...)` をテストの出力に出すので、テスト関数に付けて実行し直します。unit の起動コマンド (uvicorn の CLI) と、nuxbt の process の起動・agent の BlueZ への登録 (D-Bus と GLib の main loop) は、テストを通らず、deploy の最後の確認で確かめます。MGMT の命令と event は、テストも deploy の確認も通らないので、実機で確かめます。nuxbt が依存する dbus-python と PyGObject は Linux でしか build できないので、手元の検査 (`mise run lint`) はそれらと、同じく native library の要る pycairo・evdev を除いた依存で行い (dbus と gi の型は検査しません)、テストは `mise run check-runtime` (CI と同じく Debian 13 で root) で実行します。
+テスト (`api/tests/`) は、API に HTTP の要求を送って確かめます (TCP で待ち受けるサーバーに送るものを含む)。Bluetooth の向こう側にあたる、bluetoothd との D-Bus の呼び出し、link key の受け取りと kernel への戻し・接続の切断に使う kernel の Bluetooth の管理 interface (MGMT)、Switch と HID で話す controller の session と、経過時間を測る時計は、`api/src/bluetooth.rs` の trait の境界で偽物に置き換えるので、Switch とアダプタは要りません。設定の検証は、環境変数を読む入口 (`api/tests/settings.rs`) から確かめます。macro の書式・入力の値の範囲・設定・`Host` と `Origin` の検査のように、どの入力でも成り立つと定めたものは、[proptest](https://proptest-rs.github.io/proptest/) で生成した入力で確かめます。失敗すると、最小にした入力をテストの出力に出すので、残す入力はテストの固定の例に書きます。実際の Bluetooth の操作 (`api/src/system/`: D-Bus の呼び出しと agent、MGMT の命令と event、L2CAP の接続と Pro Controller の report) は、テストを通らないので、実機で確かめます。API は Linux の Bluetooth の socket を使うので、手元の検査 (`mise run lint`) は手元の OS によらず Linux 向けに行い、テストは `mise run check-runtime` (CI と同じく Debian 13) で実行します。
 
 web UI の開発サーバーは、deploy した host の API を `API_URL` に渡して起動します (API は Linux の Bluetooth を使うので、手元では動きません)。`http://127.0.0.1:4321/static/` を開くと、`/api` への要求はその API へ送られ、画面の操作は実際の Switch に届きます。
 
@@ -163,22 +164,22 @@ web UI の開発サーバーは、deploy した host の API を `API_URL` に�
 API_URL=http://<host>:8000 mise run dev-web
 ```
 
-web UI は、API の型を `web/src/api/openapi.json` (API の OpenAPI) から作ります (`web/src/api/schema.d.ts`。`dev-web`・`lint-web` と build が作り直すので、git では追跡しません)。API は import の時点で D-Bus の library を要り、手元では OpenAPI を書き出せないので、`openapi.json` は `mise run check-runtime` が書き出します。API の request・response を変えたら、`check-runtime` (Debian 13) を実行し、書き換えられた `openapi.json` を同じ commit に含めます (CI の verify job は、食い違っていれば失敗します)。
+web UI は、API の型を `web/src/api/openapi.json` (API の OpenAPI) から作ります (`web/src/api/schema.d.ts`。`dev-web`・`lint-web` と build が作り直すので、git では追跡しません)。API は Linux 向けにしか build できず、手元 (macOS) では OpenAPI を書き出せないので、`openapi.json` は `mise run check-runtime` が書き出します。API の request・response を変えたら、`check-runtime` (Debian 13) を実行し、書き換えられた `openapi.json` を同じ commit に含めます (CI の verify job は、食い違っていれば失敗します)。
 
 ### 依存の更新
 
 [Renovate](https://docs.renovatebot.com/) が [dope-corp/.github の preset](https://github.com/dope-corp/.github/blob/main/renovate-preset.json) (使う版は `.github/renovate.json` の `extends` で固定する) で、毎週月曜 9 時前 (Asia/Tokyo) に更新の PR を作ります。版の更新は公開から 7 日たってから PR になります。
 
-| 対象                                           | 7 日の猶予をかける設定                            |
-| ---------------------------------------------- | ------------------------------------------------- |
-| Renovate が作る版の更新の PR                   | preset の `minimumReleaseAge`                     |
-| `api/uv.lock` の再解決 (`lockFileMaintenance`) | `api/pyproject.toml` の `[tool.uv] exclude-newer` |
-| `pnpm install` が解決する web UI の依存        | `web/pnpm-workspace.yaml` の `minimumReleaseAge`  |
-| 手元の `mise use` / `mise upgrade`             | `mise.toml` の `minimum_release_age`              |
+| 対象                                                          | 7 日の猶予をかける設定                                      |
+| ------------------------------------------------------------- | ----------------------------------------------------------- |
+| Renovate が作る版の更新の PR                                  | preset の `minimumReleaseAge`                               |
+| cargo が解決する API の依存 (`api/Cargo.lock` の再解決を含む) | `.cargo/config.toml` の `[registry] global-min-publish-age` |
+| `pnpm install` が解決する web UI の依存                       | `web/pnpm-workspace.yaml` の `minimumReleaseAge`            |
+| 手元の `mise use` / `mise upgrade`                            | `mise.toml` の `minimum_release_age`                        |
 
-次は 7 日を待たずに PR になります。脆弱性の alert による更新 (自動では merge しない)、dope-corp/.github の preset と reusable workflow の更新 (minor / patch は自動で merge する)、action の同じ tag のまま commit SHA だけが変わる更新 (digest) です。Docker の image の digest は、Docker Hub がその tag を最後に push した時刻から 7 日を待ちます。prek が hook 用に作る隔離環境 (commitlint 等) の推移的な依存にも猶予はかかりません。ただし web UI の依存は、`pnpm install` 自身が `web/pnpm-workspace.yaml` の `minimumReleaseAge` で 7 日未満の版を拒むので、脆弱性の修正版が公開から 7 日未満なら、その版を同じファイルの `minimumReleaseAgeExclude` に足して入れます。
+次は 7 日を待たずに PR になります。脆弱性の alert による更新 (自動では merge しない)、dope-corp/.github の preset と reusable workflow の更新 (minor / patch は自動で merge する)、action の同じ tag のまま commit SHA だけが変わる更新 (digest) です。Docker の image の digest は、Docker Hub がその tag を最後に push した時刻から 7 日を待ちます。prek が hook 用に作る隔離環境 (commitlint 等) の推移的な依存にも猶予はかかりません。ただし API と web UI の依存は、cargo と `pnpm install` 自身が 7 日未満の版を拒むので、脆弱性の修正版が公開から 7 日未満なら、API の依存は `api/` で `CARGO_RESOLVER_INCOMPATIBLE_PUBLISH_AGE=allow cargo update -p <crate> --precise <版>` で `api/Cargo.lock` に入れ (cargo は lock に入った版を使い続けます)、web UI の依存はその版を `web/pnpm-workspace.yaml` の `minimumReleaseAgeExclude` に足して入れます。
 
-minor / patch、`api/uv.lock` と `web/pnpm-lock.yaml` の再解決、CI の verify job が使う Debian の image の digest は、CI が通れば Renovate が自動で merge します。nuxbt は `nuxbt_patches.py` が内部を差し替えるので版を固定し、更新の PR は自動で merge しません。差し替えが今も効くかを実機で確かめ (テストは、controller の process で動く差し替えの多くを通りません)、`api/src/switch2_controller_api/nuxbt_patches.py` の `_PATCHED_NUXBT_VERSION` を同じ PR で新しい版に変えてから、手で merge します (変えないと import で止まり、CI の verify job が落ちます)。`api/.python-version` の Python の minor は、nuxbt 等の対応を確かめてから手で上げます。`mise.toml` の `[tools]` を手で変えたら、`mise lock` で `mise.lock` を追従させて同じ commit に含めます。
+minor / patch、`api/Cargo.lock` と `web/pnpm-lock.yaml` の再解決、CI の verify job が使う Debian の image の digest は、CI が通れば Renovate が自動で merge します。`mise.toml` の `[tools]` を手で変えたら、`mise lock` で `mise.lock` を追従させて同じ commit に含めます。
 
 共通ファイルは [dope-corp/template](https://github.com/dope-corp/template) から取り込んでいます。`mise run template-diff` で template の main との差分を表示します。
 
@@ -192,9 +193,9 @@ minor / patch、`api/uv.lock` と `web/pnpm-lock.yaml` の再解決、CI の ver
 
 - **Usage:** `check-runtime`
 
-本番と同じ手順 (deploy/stage.sh と deploy/build-venv.sh) で web UI をビルドして依存を入れ、API のモジュールと web UI のファイルが入ったことを確かめ、テスト (api/tests/) を実行する (CI の verify job と同じ)。web UI の型を作る web/src/api/openapi.json が API の schema と違えば、書き換えて失敗する (書き換えた file を commit する)。引数は pytest に渡す。pytest は api/ で動くので、引数のパスは api/ からの相対パスで書く (例: tests/test_settings.py)。
+本番と同じ手順 (deploy/stage.sh) で API の実行ファイルと web UI をビルドし、実行ファイルが既定の設定と web UI を読めることを確かめ、テスト (api/tests/) を実行する (CI の verify job と同じ)。web UI の型を作る web/src/api/openapi.json が API の schema と違えば、書き換えて失敗する (書き換えた file を commit する)。引数は cargo test に渡す (例: --test settings)。
 
-Debian 13 で root として実行する (apt で build 用のパッケージを入れる)。web UI をビルドする node が使う libatomic1 は、先に apt で入れておく (CI の verify job と同じ)。
+Debian 13 で実行する。テストの build が使う gcc と libc6-dev、web UI をビルドする node が使う libatomic1 は、先に apt で入れておく (CI の verify job と同じ)。
 
 ## `deploy`
 
@@ -202,8 +203,8 @@ Debian 13 で root として実行する (apt で build 用のパッケージを
 
 DEPLOY_HOST (ssh の接続先) に API を入れて起動し直し、要求に応えるまで確かめる。
 
-接続先は Debian 13 で、Bluetooth のアダプタを持ち、ssh のユーザーがパスワードなしで sudo を使えること。
-送るのは git で追跡している file (未 commit の変更を含む) と、それから手元でビルドした web UI で、送った revision と中身の tree の hash を接続先の /opt/switch2-controller-api/.venv/REVISION に残す。
+接続先は Debian 13 (x86_64 か aarch64) で、Bluetooth のアダプタを持ち、ssh のユーザーがパスワードなしで sudo を使えること。
+送るのは、git で追跡している file (未 commit の変更を含む) から手元でビルドした API の実行ファイルと web UI と、deploy/ の file で、送った revision と中身の tree の hash を接続先の /opt/switch2-controller-api/current/REVISION に残す。
 
 ## `dev-web`
 
@@ -223,7 +224,7 @@ README.md のタスク一覧を mise.toml から生成し直す
 
 - **Usage:** `format`
 
-Python のコードの import を並べ替え、整形する (ファイルを書き換える)
+API のコードを整形する (ファイルを書き換える)
 
 ## `format-web`
 
@@ -235,7 +236,7 @@ web UI (web/) のファイルを整形し、import と CSS のプロパティを
 
 - **Usage:** `lint`
 
-Python のコードを、ファイルを書き換えずに検査する (lint・整形・モジュール間の依存・型)。
+API のコードを、ファイルを書き換えずに検査する (整形・lint)。
 
 1 つの検査が失敗しても残りを実行し、最後に失敗を返す。
 

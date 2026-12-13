@@ -23,23 +23,22 @@
 !/.editorconfig
 !/README.md
 !/mise.toml
+!/.cargo/
+!/.cargo/config.toml
 !/mise.lock
 !/.pre-commit-config.yaml
 !/typos.toml
 
 !/api/
-!/api/pyproject.toml
-!/api/uv.lock
-!/api/.python-version
+!/api/Cargo.toml
+!/api/Cargo.lock
+!/api/rustfmt.toml
 !/api/src/
 !/api/src/**
 !/api/tests/
 !/api/tests/**
 !/deploy/
 !/deploy/**
-# web UI のビルド結果は deploy/stage.sh が送る一式に置く。
-/api/src/switch2_controller_api/static/*
-!/api/src/switch2_controller_api/static/.gitkeep
 # node_modules・dist・.astro は install と build で作るので追跡しない。
 !/web/
 !/web/package.json
@@ -59,8 +58,8 @@
 *.local.toml
 *.pem
 *.key
-__pycache__/
-*.py[cod]
+# proptest が失敗した入力を残す file。再現に使ったら消し、残す入力はテストの固定の例に書く
+*.proptest-regressions
 .DS_Store
 # web/src/api/openapi.json から作る (web/ の pnpm run generate)
 /web/src/api/schema.d.ts

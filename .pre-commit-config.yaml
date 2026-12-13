@@ -48,7 +48,7 @@ repos:
         name: Format json/yaml/markdown/toml with dprint
         language: system
         # --allow-no-files: 渡されたファイルがすべて .config/dprint.json の excludes に当たるとき
-        # (api/uv.lock だけの commit 等) に exit 14 (No files found) で失敗しないようにする
+        # (api/Cargo.lock だけの commit 等) に exit 14 (No files found) で失敗しないようにする
         entry: mise exec -- dprint fmt --allow-no-files
         types_or: [json, yaml, markdown, toml]
       # --no-online: 環境変数で online check が有効になっても、commit を GitHub API に依存させない。
@@ -78,27 +78,21 @@ repos:
         language: system
         entry: mise exec -- zizmor --persona auditor --strict-collection --offline
         files: (^\.github/workflows/[^/]+\.ya?ml$|(^|/)action\.ya?ml$|^\.github/dependabot\.ya?ml$|^\.pre-commit-(config|hooks)\.yaml$)
-      # 整形は commit するファイルだけに行う (mise run format は api/ 全体を整形し、commit しない未追跡のファイルも書き換える)。
-      # ruff format は import を並べ替えないので、import の並びの規則 (I) の修正を先に適用する
-      - id: ruff-isort
-        name: Sort python imports with ruff
+      # 整形は commit するファイルだけに行う。rustfmt は既定で渡した file の子の module も整形するので、skip_children で止める。
+      # 設定 (api/rustfmt.toml) は rustfmt が file の場所から探す
+      - id: rustfmt
+        name: Format rust with rustfmt
         language: system
-        entry: mise exec -- uv run --locked --only-dev --project api ruff check --select I --fix
-        types: [python]
+        entry: mise exec -- rustfmt --edition 2024 --config skip_children=true
+        types: [rust]
         files: ^api/
-      - id: ruff-format
-        name: Format python with ruff
-        language: system
-        entry: mise exec -- uv run --locked --only-dev --project api ruff format
-        types: [python]
-        files: ^api/
-      # ruff・import-linter・ty の設定は api/pyproject.toml にあり、版は api/uv.lock で決まるので、設定だけの変更でも実行する。
-      # 型検査と層の検査はファイル単位では行えないので、api/ 全体を検査する
+      # 型と lint の検査は crate 単位でしか行えず、設定 (api/Cargo.toml) と版 (api/Cargo.lock・mise.lock) も結果を変えるので、
+      # それらだけの変更でも api/ 全体を検査する
       - id: lint
-        name: Lint, check layers and type-check python with mise run lint
+        name: Check formatting and lint rust with mise run lint
         language: system
         entry: mise run lint
-        files: ^(api/.*\.pyi?|api/pyproject\.toml|api/uv\.lock|api/\.python-version|mise\.toml|mise\.lock)$
+        files: ^(api/.*\.rs|api/Cargo\.(toml|lock)|api/rustfmt\.toml|\.cargo/config\.toml|mise\.toml|mise\.lock)$
         pass_filenames: false
         include_deleted: true
       # 整形は commit するファイルだけに行う (mise run format-web は web/ 全体を整形し、commit しない未追跡のファイルも書き換える)
