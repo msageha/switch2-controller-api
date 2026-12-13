@@ -112,6 +112,10 @@ Switch 2 がスリープ中は再接続できません。Switch 2 のスリー�
 
 `/api/clear` を除く入力は、Switch に接続しているときだけ受け付け、未接続なら `409` を返します。`202` は入力の列に積んだことを示し、Switch に届いたかは示しません。接続が切れると、再接続の後に古い入力を流さないよう、積んであった入力を捨てます。
 
+入力を作ったときの接続へだけ送るには、`/api/status` の `input_epoch` を入力の body に付けます。`input_epoch` は、接続が替わったとき (同じ Switch への再接続と API の起動し直しを含む) と、`/api/clear` で入力を止めたときに変わり、付けた値が今の値と違う入力は、積まずに `409` を返します。止める前に作った入力が後から届いても積まず、別の client が接続を替えた後の Switch にも送りません。省くと確かめません (`null` は `422` で断ります)。
+
+`/api/clear` にも `input_epoch` を付けられます。付けた値が今の値と同じときだけ止め、違えば止めずに `409` を返します (`409` は、値を読んだ後に止められたか接続が替わったことを示し、その後の入力は止めていません)。止めたかが分からない失敗 (応答が届かない・proxy の `502`・`504`) の後は、同じ値で送り直します。前の要求が処理済みなら `409`、まだなら今回の要求で止まり、後から届いた前の要求は値が合わずに何もしません。
+
 実行を待つ入力が 60 秒分を超えている間は、新しい入力を `429` で断り、受け付けられるようになるまでの見込みの秒数を `Retry-After` で返します。待つ秒数は、実行中と待っている入力の各行から見積もります。nuxbt は約 7.6 ms の周期で入力を進めるので、各行は書いた秒数に 1〜2 周期を足した時間で数え、0 秒の行は 1 周期で数えます。今の見込みは `/api/status` の `pending_input_seconds` で分かります。1 つの macro は 60 秒より長くても受け付けます。すぐに次の入力を送るときは、`/api/clear` で待っている入力を捨てます。
 
 ```bash
@@ -121,12 +125,12 @@ curl -X POST http://<host>:8000/api/macro -H 'Content-Type: application/json' -d
 curl -X POST http://<host>:8000/api/clear
 ```
 
-| Endpoint          | Body                                                                                                                                   |
-| ----------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
-| `POST /api/press` | `buttons` (同時に押すボタン)・`duration` (秒、既定 0.1)                                                                                |
-| `POST /api/stick` | `stick` (`left` / `right`)・`x`・`y` (-100〜100、右・上が正)・`duration` (秒、既定 0.3)                                                |
-| `POST /api/macro` | `macro` (書式は下記)                                                                                                                   |
-| `POST /api/clear` | なし。実行中と待ち行列の入力を捨て、押している入力を離す (次の入力は 0.05 秒後から始まる。接続は保つ)。未接続なら何もせず `202` を返す |
+| Endpoint          | Body                                                                                                                                                                                                                                                               |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `POST /api/press` | `buttons` (同時に押すボタン)・`duration` (秒、既定 0.1)・`input_epoch` (省略可)                                                                                                                                                                                    |
+| `POST /api/stick` | `stick` (`left` / `right`)・`x`・`y` (-100〜100、右・上が正)・`duration` (秒、既定 0.3)・`input_epoch` (省略可)                                                                                                                                                    |
+| `POST /api/macro` | `macro` (書式は下記)・`input_epoch` (省略可)                                                                                                                                                                                                                       |
+| `POST /api/clear` | `input_epoch` (省略可。body ごと省略できる)。実行中と待ち行列の入力を捨て、押している入力を離す (次の入力は 0.05 秒後から始まる。接続は保つ)。新しい `input_epoch` を返す。未接続なら何もせず、`input_epoch` を `null` で返す (`input_epoch` を付けていれば `409`) |
 
 ボタン名は `a` `b` `x` `y` `l` `r` `zl` `zr` `plus` `minus` `home` `capture` `l3` `r3` `up` `down` `left` `right` です。
 
@@ -159,7 +163,7 @@ web UI の開発サーバーは、deploy した host の API を `API_URL` に�
 API_URL=http://<host>:8000 mise run dev-web
 ```
 
-web UI の API の型 (`web/src/api/client.ts`) は API の schema に合わせて手で書いています。API の request・response を変えたら、合わせて直します (API は import の時点で D-Bus の library を要るので、手元では OpenAPI から型を生成できません)。
+web UI は、API の型を `web/src/api/openapi.json` (API の OpenAPI) から作ります (`web/src/api/schema.d.ts`。`*-web` のタスクと build が作り直すので、git では追跡しません)。API は import の時点で D-Bus の library を要り、手元では OpenAPI を書き出せないので、`openapi.json` は `mise run check-runtime` が書き出します。API の request・response を変えたら、`check-runtime` (Debian 13) を実行し、書き換えられた `openapi.json` を同じ commit に含めます (CI の verify job は、食い違っていれば失敗します)。
 
 ### 依存の更新
 
@@ -188,7 +192,7 @@ minor / patch、`api/uv.lock` と `web/pnpm-lock.yaml` の再解決、CI の ver
 
 - **Usage:** `check-runtime`
 
-本番と同じ手順 (deploy/stage.sh と deploy/build-venv.sh) で web UI をビルドして依存を入れ、API のモジュールと web UI のファイルが入ったことを確かめ、テスト (api/tests/) を実行する (CI の verify job と同じ)。引数は pytest に渡す。pytest は api/ で動くので、引数のパスは api/ からの相対パスで書く (例: tests/test_settings.py)。
+本番と同じ手順 (deploy/stage.sh と deploy/build-venv.sh) で web UI をビルドして依存を入れ、API のモジュールと web UI のファイルが入ったことを確かめ、テスト (api/tests/) を実行する (CI の verify job と同じ)。web UI の型を作る web/src/api/openapi.json が API の schema と違えば、書き換えて失敗する (書き換えた file を commit する)。引数は pytest に渡す。pytest は api/ で動くので、引数のパスは api/ からの相対パスで書く (例: tests/test_settings.py)。
 
 Debian 13 で root として実行する (apt で build 用のパッケージを入れる)。web UI をビルドする node が使う libatomic1 は、先に apt で入れておく (CI の verify job と同じ)。
 

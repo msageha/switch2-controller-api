@@ -8,6 +8,7 @@ import dataclasses
 import logging
 import math
 import os
+import secrets
 import signal
 import threading
 import time
@@ -33,6 +34,7 @@ from switch2_controller_api.errors import (
     AlreadyConnectedError,
     InputBacklogError,
     NotConnectedError,
+    StaleInputEpochError,
 )
 from switch2_controller_api.macro import CYCLES_PER_SECOND, Macro, release_macro
 from switch2_controller_api.nuxbt_patches import (
@@ -125,6 +127,7 @@ class Status:
     error: str | None
     player: int | None
     pending_input_seconds: float
+    input_epoch: str | None
     bluetooth: BluetoothStatus | None
 
 
@@ -355,6 +358,10 @@ class Controller:
         # controller の process は、切断と作り直しで積んだ入力を捨てる
         self._pending_inputs: deque[_PendingInput] = deque()
         self._pending_connection: tuple[int, int] | None = None
+        # input_epoch に含める値。controller の index と接続の番号は API を起動し直すと 0 から数え直すので、起動ごとに
+        # 変わる値も含める。clear_input の回数は、止めた前に作った入力を見分けるため
+        self._boot_id = secrets.token_hex(16)
+        self._input_clears = 0
         # watcher が最後に見た controller の index と状態、その状態を見始めた時刻
         self._observed: tuple[int | None, ConnectionState] = (
             None,
@@ -438,26 +445,41 @@ class Controller:
             self._save_target()
             self._detach()
 
-    def clear_input(self) -> None:
-        """実行中と待ち行列の入力を捨て、押している入力を離す。Switch に接続していなければ何もしない。"""
+    def clear_input(self, *, input_epoch: str | None) -> str | None:
+        """
+        実行中と待ち行列の入力を捨て、押している入力を離し、新しい input_epoch を返す。
+
+        ``input_epoch`` を渡すと、今の input_epoch と同じときだけ捨てる。None なら確かめない。Switch に接続していなければ、
+        何もせず None を返す。
+
+        :raises StaleInputEpochError: ``input_epoch`` が今の値と違う (接続していないときを含む)
+        """
         with self._lock:
             snapshot, state = self._refresh_from_controller()
+            connected = snapshot if state is ConnectionState.CONNECTED else None
+            if input_epoch is not None and (
+                connected is None or input_epoch != self._input_epoch(connected)
+            ):
+                raise StaleInputEpochError
             # 積んだ入力は切断のときに捨てているので、接続していなければ捨てるものが無い
-            if snapshot is not None and state is ConnectionState.CONNECTED:
-                macro_id = self._nx.macro(
-                    snapshot.index,
-                    input_for_connection(snapshot.details, macro=CLEAR_INPUT),
-                    block=False,
-                )
-                # controller の process は、捨てた入力の代わりに入力を離す macro を clear と同じ ID で積む
-                self._pending_inputs.clear()
-                self._pending_inputs.append(
-                    _PendingInput(macro_id, release_macro().cycles, time.monotonic())
-                )
-                self._pending_connection = (
-                    snapshot.index,
-                    connection_number(snapshot.details),
-                )
+            if connected is None:
+                return None
+            macro_id = self._nx.macro(
+                connected.index,
+                input_for_connection(connected.details, macro=CLEAR_INPUT),
+                block=False,
+            )
+            # controller の process は、捨てた入力の代わりに入力を離す macro を clear と同じ ID で積む
+            self._pending_inputs.clear()
+            self._pending_inputs.append(
+                _PendingInput(macro_id, release_macro().cycles, time.monotonic())
+            )
+            self._pending_connection = (
+                connected.index,
+                connection_number(connected.details),
+            )
+            self._input_clears += 1
+            return self._input_epoch(connected)
 
     def status(self) -> Status:
         with self._lock:
@@ -474,6 +496,9 @@ class Controller:
                 self._settle_pending_inputs(connected, now=time.monotonic())
                 if connected is not None
                 else 0.0
+            )
+            input_epoch = (
+                self._input_epoch(connected) if connected is not None else None
             )
             adapter_path = (
                 snapshot.details["adapter_path"] if snapshot is not None else None
@@ -504,20 +529,26 @@ class Controller:
             error=error,
             player=player,
             pending_input_seconds=pending_input_seconds,
+            input_epoch=input_epoch,
             bluetooth=bluetooth,
         )
 
-    def send_macro(self, macro: Macro) -> str:
+    def send_macro(self, macro: Macro, *, input_epoch: str | None) -> str:
         """
         macro を入力の列に積み、完了を待たずに macro の ID を返す。
 
+        ``input_epoch`` を渡すと、今の input_epoch と同じときだけ積む。None なら確かめない。
+
         :raises NotConnectedError: 再接続の対象の Switch に接続していない
+        :raises StaleInputEpochError: ``input_epoch`` が今の値と違う
         :raises InputBacklogError: 実行を待つ入力が多すぎる
         """
         with self._lock:
             snapshot, state = self._refresh_from_controller()
             if snapshot is None or state is not ConnectionState.CONNECTED:
                 raise NotConnectedError(f"controller is {state}")
+            if input_epoch is not None and input_epoch != self._input_epoch(snapshot):
+                raise StaleInputEpochError
             now = time.monotonic()
             pending_seconds = self._settle_pending_inputs(snapshot, now=now)
             if pending_seconds > MAX_PENDING_INPUT_SECONDS:
@@ -535,6 +566,13 @@ class Controller:
             )
             self._pending_inputs.append(_PendingInput(macro_id, macro.cycles, now))
             return macro_id
+
+    def _input_epoch(self, snapshot: _Snapshot) -> str:
+        """
+        接続している ``snapshot`` の input_epoch。接続が替わったとき (同じ Switch への再接続と API の起動し直しを含む) と、
+        入力を止めたときに変わる。
+        """
+        return f"{self._boot_id}-{snapshot.index}-{connection_number(snapshot.details)}-{self._input_clears}"
 
     def _settle_pending_inputs(self, snapshot: _Snapshot, *, now: float) -> float:
         """

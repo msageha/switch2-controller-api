@@ -32,7 +32,7 @@ export function useConnectionChange({
   runInOrder: InputQueue["runInOrder"];
   discard: InputQueue["discard"];
   readSequence: number;
-  refresh: () => Promise<void>;
+  refresh: () => Promise<unknown>;
   lastRequestedSequence: () => number;
 }): ConnectionChange {
   const [pending, setPending] = useState<ConnectionAction | null>(null);

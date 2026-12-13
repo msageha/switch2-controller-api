@@ -1,8 +1,11 @@
-"""ボタンとスティックの入力と、入力の列 (README「入力」): /api/press・/api/stick・/api/clear と、409・429・422。"""
+"""
+ボタンとスティックの入力と、入力の列 (README「入力」): /api/press・/api/stick・/api/clear と、input_epoch・409・429・422。
+"""
 
 import pytest
 
 from tests.support import (
+    BONDED_SWITCH,
     PAIRED_SWITCH,
     RETRY_INTERVAL,
     ApiClient,
@@ -14,6 +17,7 @@ from tests.support import (
 )
 
 RELEASED = frozenset()
+BONDED = {"Paired": True, "Bonded": True, "Connected": False}
 INPUTS = [
     pytest.param("/api/press", {"buttons": ["a"]}, id="press"),
     pytest.param("/api/stick", {"stick": "right", "x": 0, "y": 100}, id="stick"),
@@ -166,6 +170,114 @@ def test_clear_without_a_connection_does_nothing(
     assert switches.sent == []
 
 
+@pytest.mark.parametrize(("path", "body"), INPUTS)
+def test_input_with_the_current_input_epoch_is_accepted(
+    *, connected: ApiClient, switches: Switches, path: str, body: dict[str, object]
+) -> None:
+    epoch = status(connected)["input_epoch"]
+    response = connected.post(path, json={**body, "input_epoch": epoch})
+    assert response.status_code == 202
+    assert len(switches.sent) == 1
+
+
+@pytest.mark.parametrize(("path", "body"), INPUTS)
+def test_input_made_before_clear_returns_409_and_is_not_sent(
+    *, connected: ApiClient, switches: Switches, path: str, body: dict[str, object]
+) -> None:
+    before = status(connected)["input_epoch"]
+    cleared = connected.post("/api/clear")
+    after = cleared.json()["input_epoch"]
+    assert after not in {None, before}
+    assert status(connected)["input_epoch"] == after
+    sent_before = len(switches.sent)
+    response = connected.post(path, json={**body, "input_epoch": before})
+    assert response.status_code == 409
+    assert len(switches.sent) == sent_before
+    assert connected.post(path, json={**body, "input_epoch": after}).status_code == 202
+
+
+def test_input_made_before_the_switch_reconnects_returns_409(
+    *, connected: ApiClient, switches: Switches
+) -> None:
+    before = status(connected)["input_epoch"]
+    switches.lose_connection()
+    switches.connect(PAIRED_SWITCH)
+    after = status(connected)["input_epoch"]
+    response = connected.post(
+        "/api/press", json={"buttons": ["a"], "input_epoch": before}
+    )
+    assert after not in {None, before}
+    assert response.status_code == 409
+    assert switches.sent == []
+
+
+def test_input_made_before_api_reconnect_returns_409(
+    *, api: StartApi, switches: Switches
+) -> None:
+    switches.devices[BONDED_SWITCH] = BONDED
+    with api() as client:
+        client.post("/api/pair")
+        switches.connect(BONDED_SWITCH)
+        wait_until(lambda: status(client)["state"] == "connected")
+        before = status(client)["input_epoch"]
+        client.post("/api/reconnect")
+        switches.connect(BONDED_SWITCH)
+        wait_until(lambda: status(client)["state"] == "connected")
+        response = client.post(
+            "/api/press", json={"buttons": ["a"], "input_epoch": before}
+        )
+        after = status(client)["input_epoch"]
+    assert response.status_code == 409
+    assert after not in {None, before}
+    assert switches.sent == []
+
+
+def test_input_made_before_the_api_restarts_returns_409(
+    *, api: StartApi, switches: Switches
+) -> None:
+    with api() as client:
+        client.post("/api/pair")
+        switches.connect(PAIRED_SWITCH)
+        wait_until(lambda: status(client)["state"] == "connected")
+        before = status(client)["input_epoch"]
+    with api() as client:
+        # 本体からの再接続を待ち受け直し、本体が接続してくる
+        wait_until(lambda: status(client)["state"] == "connecting")
+        switches.connect(PAIRED_SWITCH)
+        wait_until(lambda: status(client)["state"] == "connected")
+        response = client.post(
+            "/api/press", json={"buttons": ["a"], "input_epoch": before}
+        )
+    assert response.status_code == 409
+    assert switches.sent == []
+
+
+def test_clear_sent_again_with_the_same_input_epoch_returns_409_and_keeps_later_input(
+    *, connected: ApiClient
+) -> None:
+    before = status(connected)["input_epoch"]
+    cleared = connected.post("/api/clear", json={"input_epoch": before})
+    assert cleared.status_code == 202
+    after = cleared.json()["input_epoch"]
+    assert after not in {None, before}
+    connected.post(
+        "/api/macro", json={"macro": "LOOP 30\n  A 1s", "input_epoch": after}
+    )
+    waiting = status(connected)["pending_input_seconds"]
+    again = connected.post("/api/clear", json={"input_epoch": before})
+    assert again.status_code == 409
+    assert status(connected)["pending_input_seconds"] == pytest.approx(waiting, abs=1)
+    assert status(connected)["input_epoch"] == after
+
+
+def test_input_epoch_is_null_without_a_connection(*, api: StartApi) -> None:
+    with api() as client:
+        assert status(client)["input_epoch"] is None
+        assert client.post("/api/clear").json() == {"input_epoch": None}
+        stale = client.post("/api/clear", json={"input_epoch": "read-before"})
+    assert stale.status_code == 409
+
+
 @pytest.mark.parametrize(
     "body",
     [
@@ -173,6 +285,7 @@ def test_clear_without_a_connection_does_nothing(
         pytest.param({"buttons": ["start"]}, id="unknown button"),
         pytest.param({"buttons": ["a"], "duration": 0}, id="0 seconds"),
         pytest.param({"buttons": ["a"], "duration": 60.001}, id="over 60 seconds"),
+        pytest.param({"buttons": ["a"], "input_epoch": None}, id="null input_epoch"),
     ],
 )
 def test_invalid_press_returns_422(

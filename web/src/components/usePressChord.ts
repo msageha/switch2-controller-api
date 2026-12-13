@@ -9,7 +9,7 @@ import {
 } from "react";
 
 import { type Button, press, runMacro, type Stick } from "@/api/client";
-import type { InputQueue } from "@/components/useInputQueue";
+import type { InputQueue, InputStamp } from "@/components/useInputQueue";
 import { type Input, macroOf, type Press } from "@/lib/pressTimeline";
 import { BUTTON_NAMES } from "@/lib/terms";
 
@@ -26,8 +26,8 @@ interface NamedPress extends Press {
 /** 押している指・キーがある間に押した押下の集まり。すべて離したときに、まとめて送る。 */
 interface Session {
   presses: NamedPress[];
-  /** 押し始めたときの、入力を捨てた回数。 */
-  epoch: number;
+  /** 押し始めたときの状態。 */
+  stamp: InputStamp;
   /** どれかが取り消された。いつ離すつもりだったか分からないので、この集まり全体を送らない。 */
   canceled: boolean;
 }
@@ -76,14 +76,13 @@ export interface PressChord {
 /**
  * ボタンとスティックを、押していた長さだけ入力する。時間の重なる押下 (マルチタッチ・複数のキー・スティックとボタン) は、
  * 入力の組と長さをそのまま送る。API は 1 回の入力として入力と秒数を受け取るので、押している指・キーが無くなったときに送る。
- * 押している間に入力を捨てた (止めた・接続が変わった) ときは、それまでに押したものは送らない。
+ * 押し始めたときの状態 (queue.stamp) で送り、その後に入力を捨てたか、止めた・接続が変わったなら送らない。
  *
  * enabled が false の間は押し始めを受け付けず、押している途中のものも忘れる。無効にした fieldset の中のボタンにも、
  * ブラウザはポインターのイベントを届ける。
  */
 export function usePressChord(
-  send: InputQueue["send"],
-  epoch: () => number,
+  queue: Pick<InputQueue, "send" | "stamp" | "isStale">,
   enabled: boolean,
 ): PressChord {
   const [held, setHeld] = useState<ReadonlySet<Button>>(new Set());
@@ -113,7 +112,7 @@ export function usePressChord(
   const finish = useCallback(() => {
     const finished = session.current;
     session.current = null;
-    if (finished === null || finished.canceled || finished.epoch !== epoch()) {
+    if (finished === null || finished.canceled) {
       return;
     }
     const macro = macroOf(finished.presses);
@@ -123,8 +122,8 @@ export function usePressChord(
     const names = [
       ...new Set(finished.presses.flatMap((item) => (item.input === null ? [] : [item.name]))),
     ];
-    send(names.join(" + "), () => runMacro(macro));
-  }, [send, epoch]);
+    queue.send(names.join(" + "), finished.stamp, (epoch) => runMacro(macro, epoch));
+  }, [queue]);
 
   const forget = useCallback(() => {
     for (const untrack of keyTrackers.current.values()) {
@@ -151,10 +150,10 @@ export function usePressChord(
         return;
       }
       // 止めた・接続が変わった前に押し始めたものは送らないので忘れ、これから押すものを新しい集まりにする
-      if (session.current !== null && session.current.epoch !== epoch()) {
+      if (session.current !== null && queue.isStale(session.current.stamp)) {
         forget();
       }
-      session.current ??= { presses: [], epoch: epoch(), canceled: false };
+      session.current ??= { presses: [], stamp: queue.stamp(), canceled: false };
       const item: NamedPress = { name, input, startedAt: performance.now(), endedAt: null };
       session.current.presses.push(item);
       pressing.current.set(key, item);
@@ -164,7 +163,7 @@ export function usePressChord(
         navigator.vibrate(HAPTIC_MILLISECONDS);
       }
     },
-    [epoch, forget, showHeld],
+    [queue, forget, showHeld],
   );
 
   const up = useCallback(
@@ -236,7 +235,9 @@ export function usePressChord(
 
   const activate = (button: Button, event: MouseEvent) => {
     if (event.detail === 0 && isEnabled.current && !held.has(button)) {
-      send(BUTTON_NAMES[button], () => press([button], ACTIVATION_SECONDS));
+      queue.send(BUTTON_NAMES[button], queue.stamp(), (epoch) =>
+        press([button], ACTIVATION_SECONDS, epoch),
+      );
     }
   };
 

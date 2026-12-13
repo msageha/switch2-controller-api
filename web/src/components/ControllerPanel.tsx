@@ -110,17 +110,14 @@ function Cluster({
  * 下の内側にずらして左右に広げる。狭ければ、ずらさずに詰めて並べる。
  */
 export function ControllerPanel({
-  send,
-  epoch,
+  queue,
   enabled,
 }: {
-  send: InputQueue["send"];
-  /** 入力を捨てた回数。押し始めたときと離したときで違えば (止めた・接続が変わった)、離しても送らない。 */
-  epoch: () => number;
+  queue: InputQueue;
   /** 入力を受け付けるか。受け付けない間は押し始めを受け付けず、押している途中の操作も忘れる。 */
   enabled: boolean;
 }) {
-  const chord = usePressChord(send, epoch, enabled);
+  const chord = usePressChord(queue, enabled);
   const { bind } = chord;
   const stickProps = { chord, enabled };
   return (

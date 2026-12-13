@@ -62,6 +62,7 @@ run = """
 #!/usr/bin/env bash
 set -uo pipefail
 pnpm install --frozen-lockfile --silent || exit 1
+pnpm run --silent generate || exit 1
 status=0
 pnpm exec astro check --minimumFailingSeverity hint || status=1
 pnpm exec biome check --error-on-warnings . || status=1
@@ -100,7 +101,7 @@ pnpm run dev
 [tasks.check-runtime]
 dir = "{{config_root}}/api"
 description = """
-本番と同じ手順 (deploy/stage.sh と deploy/build-venv.sh) で web UI をビルドして依存を入れ、API のモジュールと web UI のファイルが入ったことを確かめ、テスト (api/tests/) を実行する (CI の verify job と同じ)。引数は pytest に渡す。pytest は api/ で動くので、引数のパスは api/ からの相対パスで書く (例: tests/test_settings.py)。
+本番と同じ手順 (deploy/stage.sh と deploy/build-venv.sh) で web UI をビルドして依存を入れ、API のモジュールと web UI のファイルが入ったことを確かめ、テスト (api/tests/) を実行する (CI の verify job と同じ)。web UI の型を作る web/src/api/openapi.json が API の schema と違えば、書き換えて失敗する (書き換えた file を commit する)。引数は pytest に渡す。pytest は api/ で動くので、引数のパスは api/ からの相対パスで書く (例: tests/test_settings.py)。
 
 Debian 13 で root として実行する (apt で build 用のパッケージを入れる)。web UI をビルドする node が使う libatomic1 は、先に apt で入れておく (CI の verify job と同じ)。
 """
@@ -114,6 +115,16 @@ bash "${work}/stage/deploy/build-venv.sh" "${work}/stage" "${work}/.venv"
 "${work}/.venv/bin/python" -c 'import switch2_controller_api.main'
 # import は static/ が無いときだけ失敗するので、web UI のビルド結果が wheel に入ったかを別に確かめる
 "${work}/.venv/bin/python" -I -c 'import sys, importlib.resources as r; sys.exit(not r.files("switch2_controller_api").joinpath("static/index.html").is_file())'
+# web UI は API の型を web/src/api/openapi.json から作るので、API の schema と比べる。API は Linux でしか import
+# できないので、ここで書き出す。CI の checkout には .git が無いので、git diff ではなく内容で比べる
+openapi=../web/src/api/openapi.json
+"${work}/.venv/bin/python" -I -c 'import json, sys; from switch2_controller_api.main import app; sys.stdout.write(json.dumps(app.openapi(), ensure_ascii=False, indent=2) + "\n")' > "${work}/openapi.json"
+openapi_status=0
+if ! diff -u "${openapi}" "${work}/openapi.json"; then
+  cp "${work}/openapi.json" "${openapi}"
+  echo "web/src/api/openapi.json did not match the API schema and was rewritten; commit it" >&2
+  openapi_status=1
+fi
 # import しないモジュールの依存の欠けも、package の metadata から検出する
 "${work}/.venv/bin/pip" check
 # テストは、本番と同じ venv に入れた API を、uv.lock の版と hash で足したテストの道具で動かす
@@ -121,6 +132,7 @@ uv export --quiet --locked --only-group test --no-emit-project --emit-index-url 
 # pip の版は uv.lock で固定するので、新しい版の問い合わせと案内を出させない
 "${work}/.venv/bin/pip" install --quiet --disable-pip-version-check --require-hashes -r "${work}/test-requirements.txt"
 "${work}/.venv/bin/python" -m pytest "$@"
+exit "${openapi_status}"
 '''
 
 [tasks.pre-commit]

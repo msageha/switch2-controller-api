@@ -1,7 +1,7 @@
 {
   "$schema": "./node_modules/@biomejs/biome/configuration_schema.json",
   "files": {
-    "includes": ["**", "!dist", "!.astro", "!pnpm-lock.yaml"]
+    "includes": ["**", "!dist", "!.astro", "!pnpm-lock.yaml", "!src/api/schema.d.ts"]
   },
   "formatter": {
     "indentStyle": "space",

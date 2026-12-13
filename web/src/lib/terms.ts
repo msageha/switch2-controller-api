@@ -80,6 +80,10 @@ export function describeError(cause: unknown, kind: RequestKind): ErrorDescripti
   return { message: headlineOf(cause, kind), detail: cause.detail };
 }
 
+/** 止めたかが分からない停止の後の案内。同じ値でもう一度止めると、結果が決まる。 */
+export const STOP_UNCONFIRMED_HINT =
+  "入力を止められたかが分かりません。もう一度「入力を止める」を押してください。";
+
 /** 送った入力の結果と、読み上げに使うボタンの名前。 */
 export const BUTTON_NAMES: Record<Button, string> = {
   a: "A",
