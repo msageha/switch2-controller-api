@@ -1,0 +1,193 @@
+{
+  "$schema": "./node_modules/@biomejs/biome/configuration_schema.json",
+  "files": {
+    "includes": ["**", "!dist", "!.astro", "!pnpm-lock.yaml"]
+  },
+  "formatter": {
+    "indentStyle": "space",
+    "indentWidth": 2,
+    "lineWidth": 100
+  },
+  // 安定版のルールはグループごとにすべて有効にし、このリポジトリに合わないものだけを理由つきで外す。
+  "linter": {
+    "enabled": true,
+    // `preset: "all"` は、依存に無いフレームワーク用のルールまで有効にする。
+    // domains を書くと、書いていない domain は依存から自動では有効にならない (React の hooks の検査も止まる)。
+    "domains": {
+      "astro": "all",
+      "project": "all",
+      "react": "all",
+      "tailwind": "all",
+      "types": "all",
+      "drizzle": "none",
+      "next": "none",
+      "playwright": "none",
+      "qwik": "none",
+      "reactNative": "none",
+      "solid": "none",
+      "svelte": "none",
+      "test": "none",
+      "turborepo": "none",
+      "vue": "none"
+    },
+    "rules": {
+      "a11y": {
+        "preset": "all"
+      },
+      "complexity": {
+        "preset": "all",
+        // JSX で画面を組み立てる関数は長くなる。行数で機械的に分割すると、画面の構造を追いにくくなる。
+        "noExcessiveLinesPerFunction": "off"
+      },
+      "correctness": {
+        "preset": "all",
+        // import は Vite と TypeScript が拡張子なしで解決する。
+        "useImportExtensions": "off"
+      },
+      "performance": {
+        "preset": "all",
+        // JSX の属性に書いたアロー関数を禁じる。メモ化した子に渡すとき以外は効果が無く、React の慣習とも合わない。
+        "noJsxPropsBind": "off"
+      },
+      "security": {
+        "preset": "all",
+        // 日本語の文言をエントロピーの高い文字列として誤検知する。secret の検出は gitleaks が受け持つ。
+        "noSecrets": "off"
+      },
+      "style": {
+        "preset": "all",
+        // JSX の条件付きの描画に三項演算子は欠かせない。
+        "noTernary": "off",
+        // 多言語化のためのルール。画面の文言は日本語だけで、状態の名前は src/lib/terms.ts に置いている。
+        "noJsxLiterals": "off",
+        // API の JSON の項目名と値 (switch_address・pending_input_seconds など) は snake_case なので、オブジェクトと型のプロパティ名は対象から外す。
+        "useNamingConvention": {
+          "level": "on",
+          "options": {
+            "conventions": [
+              {
+                "selector": {
+                  "kind": "objectLiteralProperty"
+                },
+                "match": ".*"
+              },
+              {
+                "selector": {
+                  "kind": "typeProperty"
+                },
+                "match": ".*"
+              }
+            ]
+          }
+        },
+        // ブラウザでだけ動くコードなので、`window` のまま書く。
+        "useGlobalThis": "off"
+      },
+      "suspicious": {
+        "preset": "all"
+      }
+    }
+  },
+  "javascript": {
+    "formatter": {
+      "quoteStyle": "double"
+    }
+  },
+  // JSON と YAML の整形は、リポジトリ全体の dprint が受け持つ。
+  "json": {
+    "formatter": {
+      "enabled": false
+    }
+  },
+  "yaml": {
+    "formatter": {
+      "enabled": false
+    }
+  },
+  "css": {
+    "parser": {
+      "tailwindDirectives": true
+    }
+  },
+  "assist": {
+    "actions": {
+      "source": {
+        "organizeImports": {
+          "level": "on",
+          "options": {
+            "groups": [
+              ":NODE:",
+              ":BLANK_LINE:",
+              [":PACKAGE:", ":PACKAGE_WITH_PROTOCOL:"],
+              ":BLANK_LINE:",
+              ":ALIAS:",
+              ":BLANK_LINE:",
+              ":PATH:"
+            ]
+          }
+        },
+        "useSortedProperties": "on"
+      }
+    }
+  },
+  "overrides": [
+    {
+      // Biome は .astro の template を解析しないので、frontmatter で宣言して template でだけ使う import と変数を未使用と誤検知する。
+      "includes": ["**/*.astro"],
+      "linter": {
+        "rules": {
+          "correctness": {
+            "noUnusedImports": "off",
+            "noUnusedVariables": "off",
+            // .astro のコンポーネントの default export を解釈せず、存在しない export と誤検知する。存在しない import は astro check が検出する。
+            "noUnresolvedImports": "off"
+          },
+          "style": {
+            // Astro のコンポーネントは default export なので、ファイル名を export 名と照合できない。Astro の慣習の PascalCase を許す。
+            "useFilenamingConvention": {
+              "level": "on",
+              "options": {
+                "filenameCases": ["camelCase", "kebab-case", "PascalCase"]
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      // Astro は設定ファイルに default export を求める。設定ファイルは Node で動き、開発サーバーの proxy 先を環境変数から読む。
+      "includes": ["astro.config.mjs"],
+      "linter": {
+        "rules": {
+          "correctness": {
+            "noNodejsModules": "off"
+          },
+          "style": {
+            "noDefaultExport": "off",
+            "noProcessEnv": "off"
+          }
+        }
+      }
+    },
+    {
+      "includes": ["src/**"],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "patterns": [
+                  {
+                    "group": ["../**"],
+                    "message": "Import from a parent directory through the @/ alias."
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    }
+  ]
+}

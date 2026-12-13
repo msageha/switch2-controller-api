@@ -1,0 +1,76 @@
+/* class を探す範囲を src/ に限る。既定の自動検出は .gitignore を読むので、.gitignore の無い場所でのビルド
+   (mise run deploy が git archive で取り出した一式) では lockfile なども走査して、手元のビルドと違う CSS になる。 */
+@import "tailwindcss" source("../");
+
+/* 色は OS のダークモードの設定に従う (Tailwind の dark: は prefers-color-scheme)。 */
+@layer base {
+  html {
+    color-scheme: light dark;
+    -webkit-tap-highlight-color: transparent;
+    /* ボタンを続けて押したときに、ダブルタップで画面を拡大させない */
+    touch-action: manipulation;
+  }
+
+  body {
+    @apply min-h-dvh bg-slate-100 text-base text-slate-900 leading-relaxed antialiased dark:bg-slate-950 dark:text-slate-100;
+    font-family:
+      system-ui, -apple-system, "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Noto Sans JP",
+      "Yu Gothic UI", Meiryo, sans-serif;
+    line-break: strict;
+    /* 日本語を語のまとまりで折り返し、行頭に句読点や小さい仮名を置かない */
+    /* biome-ignore lint/suspicious/useBaseline: 対応しないブラウザは無視して従来どおり折り返すだけなので、段階的に効かせる */
+    word-break: auto-phrase;
+  }
+
+  :focus-visible {
+    @apply outline-2 outline-sky-700 outline-offset-2 dark:outline-sky-400;
+  }
+}
+
+/* 左右の余白。横向きのスマホでは、ノッチやカメラ (safe area) に重ならない幅を取る。 */
+@utility px-safe {
+  padding-right: max(0.75rem, env(safe-area-inset-right));
+  padding-left: max(0.75rem, env(safe-area-inset-left));
+}
+
+@layer components {
+  .card {
+    @apply flex flex-col gap-4 rounded-2xl bg-white p-4 shadow-sm sm:p-5 dark:bg-slate-900;
+  }
+
+  .card-title {
+    @apply font-bold text-lg;
+  }
+
+  /* 補足の文字。背景に対して十分なコントラストを保つ濃さにする。 */
+  .muted {
+    @apply text-slate-600 text-sm dark:text-slate-300;
+  }
+
+  /* 指で押す端末では高さを 44px 以上にする。 */
+  .button {
+    @apply inline-flex min-h-11 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-300 bg-white px-3.5 font-medium text-slate-800 text-sm transition-colors hover:enabled:bg-slate-50 active:enabled:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:active:enabled:bg-slate-600 dark:hover:enabled:bg-slate-700;
+  }
+
+  .button-primary {
+    @apply border-sky-700 bg-sky-700 text-white hover:enabled:bg-sky-800 active:enabled:bg-sky-900 dark:border-sky-600 dark:bg-sky-700 dark:active:enabled:bg-sky-900 dark:hover:enabled:bg-sky-800;
+  }
+
+  .button-danger {
+    @apply border-red-600 bg-red-600 text-white hover:enabled:bg-red-700 active:enabled:bg-red-800 dark:border-red-500 dark:bg-red-600 dark:active:enabled:bg-red-800 dark:hover:enabled:bg-red-700;
+  }
+
+  /* コントローラーのボタン。大きさは並べる場所で決める。押している間 (data-held) は沈ませて色を変える。 */
+  .pad-button {
+    @apply flex touch-none select-none items-center justify-center rounded-full border border-slate-300 bg-white font-bold text-slate-800 shadow-[0_2px_0_rgb(148_163_184)] transition-[background-color,box-shadow,translate] duration-75 disabled:cursor-not-allowed disabled:opacity-40 data-held:translate-y-0.5 data-held:bg-sky-200 data-held:shadow-none dark:border-slate-600 dark:bg-slate-700 dark:text-slate-100 dark:shadow-[0_2px_0_rgb(15_23_42)] dark:data-held:bg-sky-800;
+  }
+
+  /* iOS は 16px 未満の入力欄にフォーカスすると画面を拡大するので、16px にする。 */
+  .field {
+    @apply min-h-11 rounded-lg border border-slate-500 bg-white px-3 text-base text-slate-900 placeholder:text-slate-500 aria-invalid:border-red-600 dark:border-slate-600 dark:bg-slate-950 dark:text-slate-100 dark:placeholder:text-slate-400;
+  }
+
+  .alert {
+    @apply whitespace-pre-line rounded-xl bg-red-100 px-4 py-3 text-red-900 text-sm dark:bg-red-950 dark:text-red-200;
+  }
+}

@@ -12,6 +12,9 @@ zizmor = "1.33.1"
 shellcheck = "0.11.0"
 # template-diff task が使う
 gh = "2.106.0"
+# web UI (web/) の build と検査
+node = "26.14.0"
+pnpm = "12.26.0"
 
 [tasks.lint]
 dir = "{{config_root}}/api"
@@ -47,12 +50,59 @@ run = [
   "uv run --locked --only-dev ruff format .",
 ]
 
+[tasks.lint-web]
+dir = "{{config_root}}/web"
+description = """
+web UI (web/) を、ファイルを書き換えずに検査する (型・lint・整形)。
+
+1 つの検査が失敗しても残りを実行し、最後に失敗を返す。
+"""
+# --frozen-lockfile: web/pnpm-lock.yaml を書き換えず、package.json と食い違えば失敗する
+run = """
+#!/usr/bin/env bash
+set -uo pipefail
+pnpm install --frozen-lockfile --silent || exit 1
+status=0
+pnpm exec astro check --minimumFailingSeverity hint || status=1
+pnpm exec biome check --error-on-warnings . || status=1
+exit "$status"
+"""
+
+[tasks.format-web]
+dir = "{{config_root}}/web"
+description = "web UI (web/) のファイルを整形し、import と CSS のプロパティを並べ替える (ファイルを書き換える)。引数にファイルを渡すと、それだけを整形する"
+# pre-commit の hook はリポジトリ直下からの path を渡すので、web/ を外す
+run = """
+#!/usr/bin/env bash
+set -euo pipefail
+pnpm install --frozen-lockfile --silent
+if (($# == 0)); then
+  set -- .
+fi
+pnpm exec biome check --write --linter-enabled=false --files-ignore-unknown=true --no-errors-on-unmatched "${@#web/}"
+"""
+
+[tasks.dev-web]
+dir = "{{config_root}}/web"
+description = """
+web UI の開発サーバーを http://127.0.0.1:4321/static/ で起動する。/api への要求は API_URL の API (例: http://192.0.2.10:8000) へ送る。
+
+API は Linux の Bluetooth を使うので、手元では動かさず、deploy した host の API を http で直に指す (TLS を終える reverse proxy を指すと、API が Origin の scheme を https と比べて POST を 403 で断る)。
+"""
+run = """
+#!/usr/bin/env bash
+set -euo pipefail
+: "${API_URL:?set API_URL to the URL of the API (e.g. http://192.0.2.10:8000)}"
+pnpm install --frozen-lockfile --silent
+pnpm run dev
+"""
+
 [tasks.check-runtime]
 dir = "{{config_root}}/api"
 description = """
-本番と同じ手順 (deploy/stage.sh と deploy/build-venv.sh) で依存を入れ、API のモジュールを import し、テスト (api/tests/) を実行する (CI の verify job と同じ)。引数は pytest に渡す。pytest は api/ で動くので、引数のパスは api/ からの相対パスで書く (例: tests/test_settings.py)。
+本番と同じ手順 (deploy/stage.sh と deploy/build-venv.sh) で web UI をビルドして依存を入れ、API のモジュールと web UI のファイルが入ったことを確かめ、テスト (api/tests/) を実行する (CI の verify job と同じ)。引数は pytest に渡す。pytest は api/ で動くので、引数のパスは api/ からの相対パスで書く (例: tests/test_settings.py)。
 
-Debian 13 で root として実行する (apt で build 用のパッケージを入れる)。
+Debian 13 で root として実行する (apt で build 用のパッケージを入れる)。web UI をビルドする node が使う libatomic1 は、先に apt で入れておく (CI の verify job と同じ)。
 """
 run = '''
 #!/usr/bin/env bash
@@ -62,6 +112,8 @@ trap 'rm -rf "${work}"' EXIT
 bash ../deploy/stage.sh "${work}/stage"
 bash "${work}/stage/deploy/build-venv.sh" "${work}/stage" "${work}/.venv"
 "${work}/.venv/bin/python" -c 'import switch2_controller_api.main'
+# import は static/ が無いときだけ失敗するので、web UI のビルド結果が wheel に入ったかを別に確かめる
+"${work}/.venv/bin/python" -I -c 'import sys, importlib.resources as r; sys.exit(not r.files("switch2_controller_api").joinpath("static/index.html").is_file())'
 # import しないモジュールの依存の欠けも、package の metadata から検出する
 "${work}/.venv/bin/pip" check
 # テストは、本番と同じ venv に入れた API を、uv.lock の版と hash で足したテストの道具で動かす
@@ -152,6 +204,10 @@ while IFS=$'\t' read -r sha f; do
 done <<< "${entries}"
 exit "${failed}"
 '''
+
+[env]
+# Astro は既定で、利用状況を telemetry.astro.build へ送る
+ASTRO_TELEMETRY_DISABLED = "1"
 
 [hooks]
 # api/.venv はここでは作らない: uv sync が古い api/uv.lock を書き換えると CI の `uv run --locked` が不整合を検出できなくなる。

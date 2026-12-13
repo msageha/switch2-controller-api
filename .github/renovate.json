@@ -9,10 +9,14 @@
     "description": "api/uv.lock の推移的な依存を lock file maintenance で更新する。7 日の猶予は api/pyproject.toml の exclude-newer で uv が守る",
     "lockFileMaintenance": { "enabled": true }
   },
+  "npm": {
+    "description": "web/pnpm-lock.yaml の推移的な依存を lock file maintenance で更新する。7 日の猶予は web/pnpm-workspace.yaml の minimumReleaseAge で pnpm が守る",
+    "lockFileMaintenance": { "enabled": true }
+  },
   "packageRules": [
     {
-      "description": "lock file maintenance には公開日が無く、minimumReleaseAge を付けると常に pending になるので外す。7 日の猶予は api/pyproject.toml の exclude-newer で uv が守る",
-      "matchManagers": ["pep621"],
+      "description": "lock file maintenance には公開日が無く、minimumReleaseAge を付けると常に pending になるので外す。7 日の猶予は api/pyproject.toml の exclude-newer で uv が、web/pnpm-workspace.yaml の minimumReleaseAge で pnpm が守る",
+      "matchManagers": ["pep621", "npm"],
       "matchUpdateTypes": ["lockFileMaintenance"],
       "minimumReleaseAge": null,
       "automerge": true

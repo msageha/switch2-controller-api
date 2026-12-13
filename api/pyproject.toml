@@ -132,7 +132,7 @@ ban-relative-imports = "all"
 
 [tool.ruff.lint.flake8-tidy-imports.banned-api]
 # import-linter は直接 import されていない starlette を protected 契約に指定できないので、ruff で止める
-"starlette".msg = "import the HTTP types from fastapi; only main and api may use the HTTP framework"
+"starlette".msg = "import the HTTP types from fastapi; only main, api and web may use the HTTP framework"
 
 [tool.importlinter]
 root_packages = ["switch2_controller_api"]
@@ -140,12 +140,12 @@ root_packages = ["switch2_controller_api"]
 include_external_packages = true
 
 [[tool.importlinter.contracts]]
-name = "main は api・controller を組み立て、controller は Bluetooth と nuxbt の操作へ、それらは macro・errors へ一方向に依存する"
+name = "main は api・web・controller を組み立て、controller は Bluetooth と nuxbt の操作へ、それらは macro・errors へ一方向に依存する"
 type = "layers"
 containers = ["switch2_controller_api"]
 layers = [
   "main",
-  "api",
+  "api | web",
   "controller",
   "bluez | mgmt | nuxbt_patches | settings | systemd",
   "errors | macro",
@@ -153,10 +153,14 @@ layers = [
 exhaustive = true
 
 [[tool.importlinter.contracts]]
-name = "HTTP の framework を直接 import するのは main と api だけ"
+name = "HTTP の framework を直接 import するのは main・api・web だけ"
 type = "protected"
 protected_modules = ["fastapi"]
-allowed_importers = ["switch2_controller_api.main", "switch2_controller_api.api"]
+allowed_importers = [
+  "switch2_controller_api.main",
+  "switch2_controller_api.api",
+  "switch2_controller_api.web",
+]
 
 [[tool.importlinter.contracts]]
 name = "環境変数から設定を読む pydantic_settings を直接 import するのは settings だけ"
