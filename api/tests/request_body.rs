@@ -23,10 +23,17 @@ fn assert_string_detail(reply: &support::Reply, path: &str) {
     assert!(reply.json()["detail"].is_string(), "{path}");
 }
 
+/// 断った要求が、接続 (input_epoch) と再接続の対象を変えていないことを確かめるための値
+fn connection(client: &support::Client) -> (Value, Value) {
+    let status = client.status();
+    (status["input_epoch"].clone(), status["switch_address"].clone())
+}
+
 #[test]
 fn body_without_a_json_content_type_returns_415() {
     let api = TestApi::new();
     let client = api.start_connected();
+    let before = connection(&client);
     for (path, body) in endpoints() {
         // +json の subtype を受け付けるのは application/ のときだけ
         for headers in [
@@ -40,16 +47,30 @@ fn body_without_a_json_content_type_returns_415() {
         }
     }
     assert!(api.switches.sent().is_empty());
+    assert_eq!(connection(&client), before);
 }
 
 #[test]
 fn body_that_is_not_valid_json_returns_400() {
     let api = TestApi::new();
     let client = api.start_connected();
+    let before = connection(&client);
     for (path, _) in endpoints() {
         let reply = client.post_with(path, &[("content-type", "application/json")], Body::from("{"));
         assert_eq!(reply.status, StatusCode::BAD_REQUEST, "{path}");
         assert_string_detail(&reply, path);
+    }
+    assert!(api.switches.sent().is_empty());
+    assert_eq!(connection(&client), before);
+}
+
+#[test]
+fn json_body_that_is_not_an_object_returns_422() {
+    let api = TestApi::new();
+    let client = api.start_connected();
+    for (path, _) in endpoints() {
+        let reply = client.post_with(path, &[("content-type", "application/json")], Body::from("[]"));
+        assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY, "{path}");
     }
     assert!(api.switches.sent().is_empty());
 }
