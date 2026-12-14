@@ -1,14 +1,16 @@
 {
   "excludes": [
+    "**/node_modules",
+    "**/*-lock.json",
+    "**/pnpm-lock.yaml",
     "../mise.lock",
     "../api/Cargo.lock",
-    "../web/pnpm-lock.yaml",
     "../web/src/api/openapi.json"
   ],
   "plugins": [
-    "https://plugins.dprint.dev/json-0.26.0.wasm@9abcd6eb43b3d04655649090c2e7ad14948da6acfe0374cb47ccd9eb3c48903d",
-    "https://plugins.dprint.dev/markdown-0.29.0.wasm@714aea7555dd9831861be466da8b26b2d92316d3cde550ef3e1f63b31f4ea302",
-    "https://plugins.dprint.dev/toml-0.10.0.wasm@0a8af7f5fe70c7ec652d77198867b2a97a1e690d5f3697542c603610aa47d3b3",
+    "https://plugins.dprint.dev/json-0.28.2.wasm@f794e524fa2f9fca7dfb09e27569ab56ce4e80942d2f2c0f5e557fec6a3b0849",
+    "https://plugins.dprint.dev/markdown-0.30.2.wasm@941e6b048fa32e38d62a73266b09bf67a25155d53b5fa1c4615188c9a68ea02a",
+    "https://plugins.dprint.dev/toml-0.11.2.wasm@0961f523887238d610fee45f645e5ce081a46d6ffe2538ff89557ca68431229f",
     "https://plugins.dprint.dev/g-plane/pretty_yaml-v0.6.0.wasm@40a2fdda7040317eb1b23520f3a00769a5571eedb049c4ca9175c1b9eeba01ae"
   ]
 }

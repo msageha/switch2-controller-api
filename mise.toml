@@ -5,16 +5,17 @@
 rust = [
   { version = "1.100.1", profile = "minimal", components = "clippy,rustfmt", targets = "x86_64-unknown-linux-gnu,x86_64-unknown-linux-musl,aarch64-unknown-linux-musl" },
 ]
-prek = "0.5.12"
-jactionlint = "v2.7.0"
-dprint = "0.65.0"
+prek = "0.6.0"
+jactionlint = "v2.7.1"
+dprint = "0.66.1"
+fnox = "v1.51.0"
 gitleaks = "8.30.1"
-typos = "1.52.2"
+typos = "1.53.0"
 zizmor = "1.33.1"
 # shellcheck hook と、PATH の shellcheck で run: を検査する jactionlint が使う。ローカルと CI で揃えて pin する
-shellcheck = "0.11.0"
-# template-diff task が使う
-gh = "2.106.0"
+shellcheck = "0.12.0"
+# template-diff task と claude-sweep の reusable workflow が使う
+gh = "2.106.1"
 # web UI (web/) の build と検査
 node = "26.14.0"
 pnpm = "12.26.0"
@@ -207,12 +208,14 @@ exit "${failed}"
 ASTRO_TELEMETRY_DISABLED = "1"
 
 [hooks]
-postinstall = "prek install"
+# CI では git hook を入れない。CI は prek を直接実行し、prek を入れない job では prek install が失敗して警告になる。
+# Windows では hook を cmd で実行するので、同じ条件を cmd の書き方で書く
+postinstall = { run = '[ -n "${CI:-}" ] || prek install', run_windows = "if not defined CI prek install" }
 
 [settings]
 lockfile = true
 # 手元の mise use / mise upgrade 等がリモートの候補から版を選ぶとき、公開日を取得できる版のうち公開から 7 日未満のものを選ばない。
-# Renovate の更新の猶予は .github/renovate.json が参照する preset の minimumReleaseAge が担う
+# Renovate の更新の猶予は preset の minimumReleaseAge が担う
 minimum_release_age = "7d"
 
 # 手元でも CI の --locked と同じく mise.lock に無い版を拒否する。[settings] の locked はユーザーのグローバルな

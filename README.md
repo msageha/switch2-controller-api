@@ -168,7 +168,7 @@ web UI は、API の型を `web/src/api/openapi.json` (API の OpenAPI) から�
 
 ### 依存の更新
 
-[Renovate](https://docs.renovatebot.com/) が [dope-corp/.github の preset](https://github.com/dope-corp/.github/blob/main/renovate-preset.json) (使う版は `.github/renovate.json` の `extends` で固定する) で、毎週月曜 9 時前 (Asia/Tokyo) に更新の PR を作ります。版の更新は公開から 7 日たってから PR になります。
+[Renovate](https://docs.renovatebot.com/) が [msageha/.github の preset](https://github.com/msageha/.github/blob/main/renovate-preset.json) (使う版は `.github/renovate.json` の `extends` で固定する) で、毎週日曜 9 時から月曜 9 時 (Asia/Tokyo) に更新の PR を作ります。版の更新は公開から 7 日たってから PR になります。
 
 | 対象                                                          | 7 日の猶予をかける設定                                      |
 | ------------------------------------------------------------- | ----------------------------------------------------------- |
@@ -177,11 +177,11 @@ web UI は、API の型を `web/src/api/openapi.json` (API の OpenAPI) から�
 | `pnpm install` が解決する web UI の依存                       | `web/pnpm-workspace.yaml` の `minimumReleaseAge`            |
 | 手元の `mise use` / `mise upgrade`                            | `mise.toml` の `minimum_release_age`                        |
 
-次は 7 日を待たずに PR になります。脆弱性の alert による更新 (自動では merge しない)、dope-corp/.github の preset と reusable workflow の更新 (minor / patch は自動で merge する)、action の同じ tag のまま commit SHA だけが変わる更新 (digest) です。Docker の image の digest は、Docker Hub がその tag を最後に push した時刻から 7 日を待ちます。prek が hook 用に作る隔離環境 (commitlint 等) の推移的な依存にも猶予はかかりません。ただし API と web UI の依存は、cargo と `pnpm install` 自身が 7 日未満の版を拒むので、脆弱性の修正版が公開から 7 日未満なら、API の依存は `api/` で `CARGO_RESOLVER_INCOMPATIBLE_PUBLISH_AGE=allow cargo update -p <crate> --precise <版>` で `api/Cargo.lock` に入れ (cargo は lock に入った版を使い続けます)、web UI の依存はその版を `web/pnpm-workspace.yaml` の `minimumReleaseAgeExclude` に足して入れます。
+次は 7 日を待たずに PR になります。脆弱性の alert による更新 (自動では merge しない)、msageha/.github の preset と reusable workflow の更新 (minor / patch は自動で merge する)、action の同じ tag のまま commit SHA だけが変わる更新 (digest) です。Docker の image の digest は、Docker Hub がその tag を最後に push した時刻から 7 日を待ちます。prek が hook 用に作る commitlint の環境は、npm の `min-release-age` で 7 日未満の版を拒みます。 API と web UI の依存は、cargo と `pnpm install` 自身が 7 日未満の版を拒むので、脆弱性の修正版が公開から 7 日未満なら、API の依存は `api/` で `CARGO_RESOLVER_INCOMPATIBLE_PUBLISH_AGE=allow cargo update -p <crate> --precise <版>` で `api/Cargo.lock` に入れ (cargo は lock に入った版を使い続けます)、web UI の依存はその版を `web/pnpm-workspace.yaml` の `minimumReleaseAgeExclude` に足して入れます。
 
 minor / patch、`api/Cargo.lock` と `web/pnpm-lock.yaml` の再解決、CI の verify job が使う Debian の image の digest は、CI が通れば Renovate が自動で merge します。`mise.toml` の `[tools]` を手で変えたら、`mise lock` で `mise.lock` を追従させて同じ commit に含めます。
 
-共通ファイルは [dope-corp/template](https://github.com/dope-corp/template) から取り込んでいます。`mise run template-diff` で template の main との差分を表示します。
+共通ファイルは [dope-corp/template](https://github.com/dope-corp/template) から取り込んでいます。`@claude` のメンションへの応答 (`claude.yaml`) と週次の差分レビュー (`claude-sweep.yaml`) は、リポジトリの secret `CLAUDE_CODE_OAUTH_TOKEN` (`claude setup-token` で発行する) を使います。`mise run template-diff` で template の main との差分を表示します。
 
 ### タスク
 

@@ -34,11 +34,11 @@ jobs:
 
       # mise.lock があると --locked で install するので、mise.toml と食い違えばここで失敗する
       - name: Install mise
-        uses: jdx/mise-action@3277a0f272901982804abc53abd93520db809be4 # v5.4.0
+        uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
         with:
           # 省略すると mise-action が公開から 24 時間たった最新版を選ぶので、mise 本体も版を固定して 7 日の猶予をかける
           # renovate: depName=jdx/mise
-          version: 2026.12.2
+          version: 2026.12.4
 
       # lint hook (mise run lint) は cargo の --locked で検査するので、api/Cargo.lock と api/Cargo.toml の不整合もここで失敗する
       - name: Run prek
@@ -81,10 +81,10 @@ jobs:
       # check-runtime が使うのは rust と、web UI をビルドする node・pnpm だけなので、ほかのツールと、それを前提にする
       # postinstall の hook (prek install) を省く
       - name: Install mise
-        uses: jdx/mise-action@3277a0f272901982804abc53abd93520db809be4 # v5.4.0
+        uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
         with:
           # renovate: depName=jdx/mise
-          version: 2026.12.2
+          version: 2026.12.4
           install_args: rust node pnpm
         env:
           MISE_NO_HOOKS: "1"
@@ -112,10 +112,10 @@ jobs:
           DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends curl ca-certificates libatomic1 gcc libc6-dev
 
       - name: Install mise
-        uses: jdx/mise-action@3277a0f272901982804abc53abd93520db809be4 # v5.4.0
+        uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
         with:
           # renovate: depName=jdx/mise
-          version: 2026.12.2
+          version: 2026.12.4
           install_args: rust node pnpm
         env:
           MISE_NO_HOOKS: "1"
@@ -128,7 +128,7 @@ jobs:
     if: ${{ github.event.action != 'closed' }}
     permissions:
       contents: read
-    uses: dope-corp/.github/.github/workflows/reusable-gitleaks.yaml@d1e644716dea1317e4690596678f4822de55047d # v2.0.0
+    uses: msageha/.github/.github/workflows/reusable-gitleaks.yaml@209795cd88267af49607c1672673dfbf34cae1b9 # v1.0.0
     with:
       # renovate: depName=jdx/mise
-      mise-version: 2026.12.2
+      mise-version: 2026.12.4
