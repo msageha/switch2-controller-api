@@ -2,6 +2,7 @@
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;
+use std::time::Duration;
 
 use proptest::prelude::*;
 use switch2_controller_api::settings::{InvalidSettingError, Settings};
@@ -32,7 +33,7 @@ fn invalid_value_is_rejected() {
 #[test]
 fn values_at_the_limits_are_accepted() {
     let settings = settings_from(&[("SWITCH_ADDRESS", "aa:bb:cc:dd:ee:ff"), ("RETRY_INTERVAL", "10")]).expect("valid");
-    assert!((settings.retry_interval - 10.0).abs() < f64::EPSILON);
+    assert_eq!(settings.retry_interval, Duration::from_secs(10));
 }
 
 #[test]
@@ -64,7 +65,7 @@ fn empty_values_mean_the_defaults() {
     ])
     .expect("valid");
     assert_eq!(settings.switch_address, None);
-    assert!((settings.retry_interval - 60.0).abs() < f64::EPSILON);
+    assert_eq!(settings.retry_interval, Duration::from_secs(60));
     assert!(settings.allowed_hosts.is_empty());
     assert!(
         settings
@@ -158,11 +159,14 @@ proptest! {
     #![proptest_config(ProptestConfig::with_cases(100))]
 
     #[test]
-    #[expect(clippy::float_cmp, reason = "書いた秒数がそのまま設定になることを確かめる")]
     fn retry_interval_of_10_seconds_or_more_is_accepted(seconds in prop_oneof![Just(10.0), 10.0..1e300f64]) {
         let settings = settings_from(&[("RETRY_INTERVAL", &seconds.to_string())]);
         prop_assert!(settings.is_ok());
-        prop_assert_eq!(settings.expect("valid").retry_interval, seconds);
+        // 書いた秒数 (Duration で表せないほど長ければ、表せる最長) が設定になる
+        prop_assert_eq!(
+            settings.expect("valid").retry_interval,
+            Duration::try_from_secs_f64(seconds).unwrap_or(Duration::MAX)
+        );
     }
 
     #[test]

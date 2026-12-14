@@ -9,10 +9,12 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use tracing::{debug, error};
+use tracing::{debug, error, warn};
 use zbus::Variant;
 
-use crate::bluetooth::{Adapter, Address, Clock, Session, SessionCommand, SessionPhase, SessionState, SystemClock};
+use crate::bluetooth::{
+    Adapter, Address, Clock, Session, SessionCommand, SessionPhase, SessionState, SessionTarget, SystemClock,
+};
 use crate::input_macro::CYCLES_PER_SECOND;
 use crate::system::dbus::Bus;
 use crate::system::input::InputQueue;
@@ -63,7 +65,7 @@ pub struct SystemSession {
 }
 
 impl SystemSession {
-    pub fn start(adapter: Adapter, reconnect_address: Option<Address>) -> std::io::Result<Self> {
+    pub fn start(adapter: Adapter, target: SessionTarget) -> std::io::Result<Self> {
         let shared = Arc::new(Shared {
             state: Mutex::new(SessionState::initializing()),
             commands: Mutex::new(Vec::new()),
@@ -72,7 +74,7 @@ impl SystemSession {
         let thread_shared = Arc::clone(&shared);
         let thread = thread::Builder::new()
             .name("session".to_owned())
-            .spawn(move || run(&thread_shared, adapter, reconnect_address))?;
+            .spawn(move || run(&thread_shared, adapter, target))?;
         Ok(Self { shared, thread })
     }
 }
@@ -90,10 +92,12 @@ impl Session for SystemSession {
             .push(command);
     }
 
-    fn stop(self: Box<Self>) {
+    fn stop(self: Box<Self>) -> SessionState {
         self.shared.stop.store(true, Ordering::SeqCst);
         // socket と sleep の待ちは止める指示を 100 ms ごとに見る。D-Bus の呼び出しの途中なら、その応答か期限まで待つ
-        let _ = self.thread.join();
+        let Self { shared, thread } = *self;
+        let _ = thread.join();
+        shared.state.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
 }
 
@@ -126,10 +130,8 @@ fn dbus_failure(action: &str) -> impl FnOnce(zbus::Error) -> Failure {
     move |error| Failure::Fatal(format!("cannot {action}: {error}"))
 }
 
-fn run(shared: &Arc<Shared>, adapter: Adapter, reconnect_address: Option<Address>) {
-    let result = catch_unwind(AssertUnwindSafe(|| {
-        Server::new(shared, adapter)?.run(reconnect_address)
-    }));
+fn run(shared: &Arc<Shared>, adapter: Adapter, target: SessionTarget) {
+    let result = catch_unwind(AssertUnwindSafe(|| Server::new(shared, adapter, target)?.run(target)));
     let reason = match result {
         Ok(Ok(()) | Err(Failure::Stopped)) => return,
         Ok(Err(Failure::Fatal(reason))) => reason,
@@ -155,11 +157,12 @@ struct Server<'a> {
     protocol: Protocol,
     input: InputQueue,
     connection: u64,
-    switch_address: Option<Address>,
+    /// 接続を受ける Switch。ペアリングの待ち受けでは、最初に接続した Switch に決まる
+    target: Option<Address>,
 }
 
 impl<'a> Server<'a> {
-    fn new(shared: &'a Shared, adapter: Adapter) -> Result<Self, Failure> {
+    fn new(shared: &'a Shared, adapter: Adapter, target: SessionTarget) -> Result<Self, Failure> {
         let bus = Bus::system(DBUS_TIMEOUT).map_err(dbus_failure("connect to D-Bus"))?;
         Ok(Self {
             shared,
@@ -168,7 +171,7 @@ impl<'a> Server<'a> {
             bus,
             input: InputQueue::default(),
             connection: 0,
-            switch_address: None,
+            target: target.address(),
         })
     }
 
@@ -176,10 +179,10 @@ impl<'a> Server<'a> {
         &self.shared.stop
     }
 
-    fn run(mut self, reconnect_address: Option<Address>) -> Result<(), Failure> {
+    fn run(mut self, target: SessionTarget) -> Result<(), Failure> {
         self.setup()?;
-        let (connection, peer) = match reconnect_address {
-            Some(address) => match self.reconnect(address) {
+        let (connection, peer) = match target {
+            SessionTarget::Reconnect(address) => match self.reconnect(address) {
                 Ok(connection) => (connection, address),
                 Err(Failure::Connection(error)) => {
                     debug!("cannot reconnect to {address}: {error}");
@@ -187,12 +190,11 @@ impl<'a> Server<'a> {
                 }
                 Err(failure) => return Err(failure),
             },
-            None => self.connect()?,
+            SessionTarget::Listen(_) | SessionTarget::AnySwitch => self.connect()?,
         };
-        self.switch_address = Some(peer);
+        self.target.get_or_insert(peer);
         let player = self.protocol.player;
         self.shared.update(|state| {
-            state.last_connection = Some(peer);
             state.phase = SessionPhase::Connected;
             state.player = player;
         });
@@ -274,6 +276,16 @@ impl<'a> Server<'a> {
         let watching = WatchingDevices::start(self.adapter.clone());
         let (itr, peer) = interrupt.accept(self.stop(), || Ok::<(), Failure>(()))??;
         drop(watching);
+        // 再接続の対象と別の Switch は入力を送る相手ではないので、handshake で待ち受けを塞がないよう、すぐに切る
+        if let Some(target) = self.target
+            && peer != target
+        {
+            warn!("{peer} connected instead of {target}; disconnecting it");
+            return Err(Failure::Connection(std::io::Error::other(format!(
+                "{peer} connected instead of {target}"
+            ))));
+        }
+        self.shared.update(|state| state.phase = SessionPhase::Handshaking);
         let accepted_at = Instant::now();
         let expired = || {
             (accepted_at.elapsed() > HANDSHAKE_TIMEOUT).then(|| {
@@ -295,12 +307,10 @@ impl<'a> Server<'a> {
         self.protocol.process(None);
         itr.send(&self.protocol.take_report())?;
         self.handshake(&itr, Some(accepted_at))?;
-        // connected を書く前に接続先を残す。API が対象と別の Switch を見分け、入力を送らないようにする。最初に接続を受けた
-        // Switch も別に残し、API が状態を読む前にその Switch の切断と別の Switch の接続が続いても、ペアリングで再接続の対象に
-        // する Switch が替わらないようにする
+        // ペアリングでは API がこの Switch を再接続の対象にする。connected を書く前に残し、API が connected を見たときには
+        // 対象が決まっているようにする
         self.shared.update(|state| {
             state.first_connection.get_or_insert(peer);
-            state.last_connection = Some(peer);
         });
         Ok((
             HidConnection {
@@ -419,20 +429,8 @@ impl<'a> Server<'a> {
             };
             self.take_commands();
             self.protocol.process(reply.map(|length| &buffer[..length]));
-            let (input, finished) = self.input.advance();
-            if let Some(input) = input {
+            if let Some(input) = self.input.start_cycle() {
                 self.protocol.set_input(&input);
-            }
-            let player = self.protocol.player;
-            if finished.is_some() || player != reported_player {
-                reported_player = player;
-                let finished_at = SystemClock.now();
-                self.shared.update(|state| {
-                    state.player = player;
-                    if let Some(id) = finished {
-                        state.finished_input = Some((id, finished_at));
-                    }
-                });
             }
             let report = self.protocol.take_report();
             let unchanged = cached_report.is_some_and(|cached| cached[..] == report[3..]);
@@ -442,6 +440,7 @@ impl<'a> Server<'a> {
                         cached_report = Some(report[3..].try_into().expect("the report has a body"));
                         tick = 0;
                     }
+                    // 送る余地が無い。入力の行を進めずに、次の周期に同じ入力を送り直す
                     Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => continue,
                     Err(error) => {
                         debug!("connection lost during send: {error}");
@@ -452,6 +451,19 @@ impl<'a> Server<'a> {
                         continue;
                     }
                 }
+            }
+            // 行の終わりと完了は、この周期の入力を送れた (前と同じ report で、送らなくてよかった) 後に決める
+            let finished = self.input.finish_cycle();
+            let player = self.protocol.player;
+            if finished.is_some() || player != reported_player {
+                reported_player = player;
+                let finished_at = SystemClock.now();
+                self.shared.update(|state| {
+                    state.player = player;
+                    if let Some(id) = finished {
+                        state.finished_input = Some((id, finished_at));
+                    }
+                });
             }
             tick += 1;
         }
@@ -482,7 +494,7 @@ impl<'a> Server<'a> {
             state.connection = connection;
         });
         self.input.discard();
-        let address = self.switch_address.expect("a connected session has a Switch");
+        let address = self.target.expect("a connected session has a Switch");
         for _ in 0..RECONNECT_ATTEMPTS {
             debug!("reconnecting to {address}");
             self.protocol = Protocol::new(self.adapter.address);
@@ -506,11 +518,11 @@ impl<'a> Server<'a> {
                 Err(failure) => return Err(failure),
             }
         }
-        debug!("waiting for any Switch to connect");
+        debug!("waiting for {address} to connect again");
+        // 待ち受けは再接続の対象 (この session が接続した Switch) だけを受け付け、ほかの Switch は handshake の前に切る
+        let (connection, _) = self.connect()?;
         // 待ち受けに戻って接続し直した Switch は、L と R を押すまで入力を受け付けない
         self.input.press_l_and_r();
-        let (connection, peer) = self.connect()?;
-        self.switch_address = Some(peer);
         let player = self.protocol.player;
         self.shared.update(|state| {
             state.phase = SessionPhase::Connected;

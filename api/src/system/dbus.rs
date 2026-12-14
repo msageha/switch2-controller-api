@@ -4,9 +4,10 @@
 //! (session の thread と、tokio の blocking thread) からだけ呼ぶ。
 
 use std::collections::HashMap;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use zbus::{Connection, ObjectPath, OwnedObjectPath, OwnedVariant, Variant};
+use zruntime::SharedRuntime;
 
 use agent::Agent;
 
@@ -23,11 +24,28 @@ type ManagedObjects = HashMap<OwnedObjectPath, HashMap<String, HashMap<String, O
 pub struct Bus(Connection);
 
 impl Bus {
+    /// 接続と認証も `timeout` で打ち切る。
+    ///
     /// # Errors
     ///
-    /// system bus に接続できない。
+    /// system bus に接続できないか、`timeout` までに接続を終えられない。
     pub fn system(timeout: Duration) -> zbus::Result<Self> {
-        zbus::block_on(zbus::connection::Builder::system().method_timeout(timeout).build()).map(Self)
+        let deadline = Instant::now() + timeout;
+        let connecting = zbus::connection::Builder::system().method_timeout(timeout).build();
+        // method_timeout は接続した後の呼び出しにしか効かず、zbus は接続の待ちに期限を掛ける手段を公開しないので、zbus が
+        // 接続を動かす runtime の timer で打ち切る
+        zbus::block_on(async {
+            SharedRuntime::current()?
+                .timeout_at(deadline, connecting)
+                .await
+                .map_err(|_| {
+                    zbus::Error::Failure(format!(
+                        "the system bus did not finish the connection within {}s",
+                        timeout.as_secs()
+                    ))
+                })?
+        })
+        .map(Self)
     }
 
     fn call<B>(&self, path: &str, interface: &str, method: &str, body: &B) -> zbus::Result<zbus::Message>

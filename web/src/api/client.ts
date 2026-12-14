@@ -8,8 +8,8 @@ import type { components } from "@/api/schema";
 type Schemas = components["schemas"];
 
 /**
- * 応答が止まったときに画面が待ち続けないよう、どの要求にも期限を付ける。controller を作り直している間は、
- * /api/status を含む要求が作り終えるまで待たされ、bluetoothd が応答しないと 60 秒を超えうるので、それより長くする。
+ * 応答が止まったときに画面が待ち続けないよう、どの要求にも期限を付ける。接続を変える要求 (/api/pair 等) は
+ * controller を作り終えるまで待たされ、bluetoothd が応答しないと 60 秒を超えうるので、それより長くする。
  */
 const REQUEST_TIMEOUT_MS = 90_000;
 

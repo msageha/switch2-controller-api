@@ -7,7 +7,7 @@ use std::time::Instant;
 use axum::http::StatusCode;
 use serde_json::json;
 use support::{
-    ADAPTER_ADDRESS, BONDED, BONDED_SWITCH, Client, FakeSystemd, OTHER_SWITCH, Options, PAIRED_SWITCH, RETRY_INTERVAL,
+    ADAPTER_ADDRESS, BONDED, BONDED_SWITCH, FakeSystemd, OTHER_SWITCH, Options, PAIRED_SWITCH, RETRY_INTERVAL,
     Switches, TestApi, wait_for_one_check, wait_until,
 };
 
@@ -192,7 +192,7 @@ fn reconnect_returns_when_the_switch_connects_before_reconnecting_is_seen() {
     let api = TestApi::new();
     api.switches.set_device(BONDED_SWITCH, BONDED);
     let client = api.start();
-    api.switches.next_controller_connects_while_initializing(BONDED_SWITCH);
+    api.switches.next_controller_connects_while_initializing();
     let response = client.post_json("/api/reconnect", &json!({"switch_address": BONDED_SWITCH}));
     assert_eq!(response.status, StatusCode::ACCEPTED);
     assert_eq!(response.json()["state"], "connected");
@@ -276,7 +276,6 @@ fn listener_for_a_switch_without_link_key_that_stops_is_created_again() {
 
 /// link key のある Switch へ API がこちらから再接続を試すところを、テストから進める。
 struct Reconnecting<'a> {
-    client: &'a Client,
     switches: &'a Switches,
     systemd: &'a FakeSystemd,
     /// 確かめた試行の回数。次の試行の時刻の前に作られた controller の数をこれと比べ、待ち受けに移った直後のような予定外の
@@ -285,19 +284,19 @@ struct Reconnecting<'a> {
 }
 
 impl<'a> Reconnecting<'a> {
-    fn new(api: &'a TestApi, client: &'a Client) -> Self {
+    fn new(api: &'a TestApi) -> Self {
         Self {
-            client,
             switches: &api.switches,
             systemd: &api.systemd,
             attempts: 0,
         }
     }
 
-    /// `number` 回目の試行を API が始め、controller を作り終えるまで待つ (作っている間、/api/status は待たされる)。
+    /// `number` 回目の試行を API が始め、controller を作り終えるまで待つ。
     fn wait_for_attempt(&mut self, number: usize) {
         wait_until(|| self.switches.created().len() >= number);
-        self.client.status();
+        // 作り終えて次の試行の時刻を決めるまで待ってから時計を進める
+        wait_for_one_check(self.systemd);
         assert_eq!(self.switches.created(), vec![Some(BONDED_SWITCH.to_owned()); number]);
         self.attempts = number;
     }
@@ -322,12 +321,12 @@ impl<'a> Reconnecting<'a> {
 fn bonded_switch_that_does_not_answer_is_reconnected_to_at_intervals_doubling_up_to_retry_interval() {
     let api = TestApi::new();
     api.switches.set_device(BONDED_SWITCH, BONDED);
-    let client = api.start_with(Options {
+    let _client = api.start_with(Options {
         switch_address: Some(BONDED_SWITCH),
         retry_interval: 45,
         ..Options::default()
     });
-    let mut reconnecting = Reconnecting::new(&api, &client);
+    let mut reconnecting = Reconnecting::new(&api);
     reconnecting.wait_for_attempt(1);
     for seconds in [10, 20, 40, 45, 45] {
         reconnecting.listen();
@@ -339,8 +338,8 @@ fn bonded_switch_that_does_not_answer_is_reconnected_to_at_intervals_doubling_up
 fn reconnect_interval_starts_again_from_10_seconds_once_the_switch_connects() {
     let api = TestApi::new();
     api.switches.set_device(BONDED_SWITCH, BONDED);
-    let client = api.start_with(with_target(BONDED_SWITCH));
-    let mut reconnecting = Reconnecting::new(&api, &client);
+    let _client = api.start_with(with_target(BONDED_SWITCH));
+    let mut reconnecting = Reconnecting::new(&api);
     reconnecting.wait_for_attempt(1);
     reconnecting.listen();
     reconnecting.assert_next_attempt_after(10);
@@ -361,7 +360,7 @@ fn reconnect_interval_starts_again_from_10_seconds_after_api_reconnect() {
     let api = TestApi::new();
     api.switches.set_device(BONDED_SWITCH, BONDED);
     let client = api.start_with(with_target(BONDED_SWITCH));
-    let mut reconnecting = Reconnecting::new(&api, &client);
+    let mut reconnecting = Reconnecting::new(&api);
     reconnecting.wait_for_attempt(1);
     reconnecting.listen();
     reconnecting.assert_next_attempt_after(10);
@@ -377,8 +376,8 @@ fn reconnect_interval_starts_again_from_10_seconds_after_api_reconnect() {
 fn listener_opened_after_a_long_reconnect_fails_is_kept_for_10_seconds() {
     let api = TestApi::new();
     api.switches.set_device(BONDED_SWITCH, BONDED);
-    let client = api.start_with(with_target(BONDED_SWITCH));
-    let mut reconnecting = Reconnecting::new(&api, &client);
+    let _client = api.start_with(with_target(BONDED_SWITCH));
+    let mut reconnecting = Reconnecting::new(&api);
     reconnecting.wait_for_attempt(1);
     // 次の試行の時刻 (作ってから 10 秒後) を過ぎてから、試行が失敗して待ち受けに移る
     api.switches.advance(30);
@@ -429,7 +428,7 @@ fn reconnect_after_disconnect_uses_the_kept_target() {
 }
 
 #[test]
-fn a_different_switch_connecting_while_waiting_gets_no_input_and_is_disconnected() {
+fn a_different_switch_connecting_while_waiting_gets_no_input() {
     let api = TestApi::new();
     let client = api.start_with(with_target(PAIRED_SWITCH));
     wait_until(|| api.switches.created() == created(&[None]));
@@ -441,8 +440,6 @@ fn a_different_switch_connecting_while_waiting_gets_no_input_and_is_disconnected
         client.post_json("/api/press", &json!({"buttons": ["a"]})).status,
         StatusCode::CONFLICT
     );
-    // 待ち受けを作り直して、その Switch との接続を切る
-    wait_until(|| api.switches.created() == created(&[None, None]));
     assert!(api.switches.sent().is_empty());
 }
 

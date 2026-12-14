@@ -760,7 +760,10 @@ impl IntoResponse for RequestError {
             Self::InputBacklog { .. } => StatusCode::TOO_MANY_REQUESTS,
         };
         let retry_after = match &self {
-            Self::InputBacklog { retry_after, .. } => Some(retry_after.ceil().to_string()),
+            // 秒の端数は切り上げる。Retry-After は整数の秒
+            Self::InputBacklog { retry_after, .. } => {
+                Some((retry_after.as_secs() + u64::from(retry_after.subsec_nanos() > 0)).to_string())
+            }
             _ => None,
         };
         let mut response = (

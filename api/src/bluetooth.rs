@@ -227,8 +227,11 @@ pub struct LinkKeyEvent {
 pub enum SessionPhase {
     /// アダプタを設定している
     Initializing,
-    /// Switch からの接続を待ち受けている。接続してきた Switch との handshake の間を含む
+    /// Switch からの接続を待ち受けている
     Connecting,
+    /// 待ち受けに接続した Switch と handshake をしている。終えると connected、途中で切れると connecting、期限までに終えなければ
+    /// crashed に移る
+    Handshaking,
     /// こちらから Switch へ接続している
     Reconnecting,
     /// Switch と接続している
@@ -238,7 +241,7 @@ pub enum SessionPhase {
 }
 
 /// controller の session の状態の写し。
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SessionState {
     pub phase: SessionPhase,
     /// 接続の番号。切断を検知するたびに 1 進む
@@ -247,8 +250,6 @@ pub struct SessionState {
     pub player: Option<u8>,
     /// 待ち受けで最初に接続を受けた Switch
     pub first_connection: Option<Address>,
-    /// 最後に接続した Switch
-    pub last_connection: Option<Address>,
     /// 最後に実行し終えた入力の ID と、終えた時刻 ([`Clock::now`])
     pub finished_input: Option<(String, Duration)>,
 }
@@ -261,8 +262,28 @@ impl SessionState {
             connection: 0,
             player: None,
             first_connection: None,
-            last_connection: None,
             finished_input: None,
+        }
+    }
+}
+
+/// session が接続する Switch。session は対象と別の Switch からの接続を handshake の前に切り、対象とだけ接続する。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SessionTarget {
+    /// どの Switch からの接続も待ち受ける (ペアリング)。最初に接続した Switch を対象とする
+    AnySwitch,
+    /// 対象の Switch からの接続を待ち受ける
+    Listen(Address),
+    /// 対象の Switch へこちらから接続し、できなければ待ち受ける
+    Reconnect(Address),
+}
+
+impl SessionTarget {
+    /// 接続を受ける Switch。ペアリングの待ち受けでは、まだ決まっていない (None)。
+    pub fn address(self) -> Option<Address> {
+        match self {
+            Self::AnySwitch => None,
+            Self::Listen(address) | Self::Reconnect(address) => Some(address),
         }
     }
 }
@@ -283,8 +304,8 @@ pub trait Session: Send {
 
     fn send(&self, command: SessionCommand);
 
-    /// session を終え、終わるまで待つ。
-    fn stop(self: Box<Self>);
+    /// session を終え、終わるまで待つ。終わったときの状態を返す。
+    fn stop(self: Box<Self>) -> SessionState;
 }
 
 /// kernel の link key の変化を、起きた順に返す。
@@ -335,13 +356,12 @@ pub trait Bluetooth: Send + Sync {
     /// 受け取るのに要る権限 (CAP_NET_ADMIN) が無いか、kernel の socket を開けない。
     fn link_key_events(&self) -> io::Result<Box<dyn LinkKeyEvents>>;
 
-    /// `adapter` で Pro Controller の session を始める。`reconnect_address` があればその Switch へこちらから接続し、
-    /// 無ければ (または接続できなければ) Switch からの接続を待ち受ける。session は initializing から始まる。
+    /// `adapter` で、`target` に接続する Pro Controller の session を始める。session は initializing から始まる。
     ///
     /// # Errors
     ///
     /// session の thread を作れない。
-    fn start_session(&self, adapter: &Adapter, reconnect_address: Option<Address>) -> io::Result<Box<dyn Session>>;
+    fn start_session(&self, adapter: &Adapter, target: SessionTarget) -> io::Result<Box<dyn Session>>;
 }
 
 /// 経過時間を測る時計。

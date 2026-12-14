@@ -20,6 +20,8 @@ tracing = "0.1.44"
 tracing-subscriber = "0.3.23"
 utoipa = "6.0.0"
 zbus = "6.6.0"
+# zbus が D-Bus の接続を動かす runtime。zbus は接続の待ちに期限を掛ける手段を公開しないので、その timer を直接使う
+zruntime = { version = "0.2.4", default-features = false, features = ["helper"] }
 
 [dev-dependencies]
 futures-util = "0.3.34"

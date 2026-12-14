@@ -3,12 +3,13 @@
 use std::collections::BTreeSet;
 use std::net::IpAddr;
 use std::path::PathBuf;
+use std::time::Duration;
 
 use crate::bluetooth::Address;
 
 /// controller を作り直す間隔の下限。短いと、controller の作り直し (アダプタの設定) が続き、link key のある Switch の
 /// 待ち受けが開いている時間も短くなって本体からの接続と handshake (通常は数秒) を作り直しで切りやすくなる
-pub const MIN_RETRY_INTERVAL: f64 = 10.0;
+pub const MIN_RETRY_INTERVAL: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Debug)]
 pub struct Settings {
@@ -16,10 +17,10 @@ pub struct Settings {
     /// 対象を残した後は、/api/pair の後に最初に接続した Switch か /api/reconnect で渡した address が対象になり、この設定は
     /// 使わない
     pub switch_address: Option<Address>,
-    /// Switch に接続できないときに controller を作り直す間隔の秒数 (MIN_RETRY_INTERVAL 以上)。link key のある Switch へは
+    /// Switch に接続できないときに controller を作り直す間隔 (MIN_RETRY_INTERVAL 以上)。link key のある Switch へは
     /// こちらから再接続し (失敗した直後は MIN_RETRY_INTERVAL の間隔から始め、続けて失敗するたびに倍にしてこの値まで延ばす)、
     /// 無い Switch には待ち受けを作り直す (待ち受けている間は作り直さない)
-    pub retry_interval: f64,
+    pub retry_interval: Duration,
     /// 再接続の対象と mode と、対象とのペアリングで決まった link key を残し、API が起動し直しても使う directory。
     /// systemd の unit の StateDirectory= が設定する。無ければ残さない
     pub state_directory: Option<PathBuf>,
@@ -34,7 +35,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             switch_address: None,
-            retry_interval: 60.0,
+            retry_interval: Duration::from_secs(60),
             state_directory: None,
             allowed_hosts: BTreeSet::new(),
             forwarded_allow_ips: ForwardedAllowIps::Networks(vec![IpNetwork {
@@ -166,13 +167,17 @@ impl Settings {
         if let Some(value) = read("RETRY_INTERVAL") {
             let invalid = || InvalidSettingError {
                 name: "RETRY_INTERVAL",
-                reason: format!("expected a number of seconds of at least {MIN_RETRY_INTERVAL}"),
+                reason: format!(
+                    "expected a number of seconds of at least {}",
+                    MIN_RETRY_INTERVAL.as_secs()
+                ),
             };
             let seconds: f64 = value.trim().parse().map_err(|_| invalid())?;
-            if !seconds.is_finite() || seconds < MIN_RETRY_INTERVAL {
+            if !seconds.is_finite() || seconds < MIN_RETRY_INTERVAL.as_secs_f64() {
                 return Err(invalid());
             }
-            settings.retry_interval = seconds;
+            // Duration で表せないほど長い間隔は、表せる最長にする (どちらも実際には作り直さない)
+            settings.retry_interval = Duration::try_from_secs_f64(seconds).unwrap_or(Duration::MAX);
         }
         settings.state_directory = read("STATE_DIRECTORY").map(PathBuf::from);
         if let Some(value) = read("ALLOWED_HOSTS") {

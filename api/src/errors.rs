@@ -17,7 +17,10 @@ pub enum RequestError {
     StaleInputEpoch,
     #[error(transparent)]
     AdapterUnavailable(#[from] AdapterUnavailableError),
-    /// 実行を待つ入力が多すぎる。`retry_after` は受け付けられるようになるまでの見込みの秒数
+    /// 実行を待つ入力が多すぎる。`retry_after` は受け付けられるようになるまでの見込み
     #[error("{message}")]
-    InputBacklog { message: String, retry_after: f64 },
+    InputBacklog {
+        message: String,
+        retry_after: std::time::Duration,
+    },
 }
