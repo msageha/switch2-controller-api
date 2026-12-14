@@ -23,6 +23,7 @@
 !/.gitattributes
 !/.editorconfig
 !/README.md
+!/LICENSE
 !/mise.toml
 !/.cargo/
 !/.cargo/config.toml

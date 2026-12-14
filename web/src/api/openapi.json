@@ -3,6 +3,10 @@
   "info": {
     "title": "Switch 2 Controller API",
     "description": "Bluetooth で Pro Controller を模し、Nintendo Switch 2 に入力を送る API。",
+    "license": {
+      "name": "MIT",
+      "identifier": "MIT"
+    },
     "version": "0.1.0"
   },
   "paths": {

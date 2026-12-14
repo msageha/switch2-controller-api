@@ -70,10 +70,7 @@ pub async fn serve(
 
 /// API の OpenAPI の schema。
 pub fn openapi() -> utoipa::openapi::OpenApi {
-    let mut openapi = ApiDoc::openapi();
-    // utoipa は Cargo.toml の license を写す。この API は license を定めないので、空の license を出さない
-    openapi.info.license = None;
-    openapi
+    ApiDoc::openapi()
 }
 
 fn error(status: StatusCode, detail: &str) -> Response {

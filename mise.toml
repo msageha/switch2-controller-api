@@ -1,3 +1,6 @@
+# mise.lock の形式 (lockfile_version = 5) を読めるのは 2026.11.15 から
+min_version = "2026.11.15"
+
 # exact version で pin し、latest にしない (Renovate が mise.lock と合わせて更新する)。
 [tools]
 # API (api/) の build と検査。本番の binary は musl の静的な binary に cross build する (deploy/stage.sh)。lint は手元の OS に
