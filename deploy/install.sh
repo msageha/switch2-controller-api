@@ -16,8 +16,27 @@ umask 022
 src="$1"
 dest=/opt/switch2-controller-api
 
-DEBIAN_FRONTEND=noninteractive apt-get update -q
-DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends bluez
+# 入っている bluez は更新しない。更新で bluetoothd が起動し直すと、Requires= で稼働中の API も止まり、新しい版を確かめる前に
+# 止めることになる (bluez の更新は host の package の更新に任せる)
+# dpkg-query は package を知らなければ 1、dpkg の database を読めなければ 2 で終わる。後者で入れ直すと更新しうるので止める
+query_status=0
+bluez_status="$(dpkg-query --show --showformat='${db:Status-Status}' bluez 2>/dev/null)" || query_status=$?
+if ((query_status > 1)); then
+  echo "cannot read the status of the bluez package (dpkg-query exited with ${query_status})" >&2
+  exit 1
+fi
+case "${bluez_status}" in
+  installed) ;;
+  "" | not-installed | config-files)
+    DEBIAN_FRONTEND=noninteractive apt-get update -q
+    DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends --no-upgrade bluez
+    ;;
+  # 入れる途中 (half-configured・triggers-pending 等) の package を apt に渡すと、更新しうる
+  *)
+    echo "the bluez package is in the state ${bluez_status}; finish it (e.g. dpkg --configure -a) and deploy again" >&2
+    exit 1
+    ;;
+esac
 
 id switch2-controller >/dev/null 2>&1 \
   || useradd --system --no-create-home --shell /usr/sbin/nologin switch2-controller
@@ -26,9 +45,10 @@ id switch2-controller >/dev/null 2>&1 \
 install -d -m 0755 "${dest}" "${dest}/releases"
 # 新しい版は deploy ごとに別の場所に置き、確かめた後に current (symlink) を向け直す。置く途中で失敗しても、稼働中の版は残る
 release="${dest}/releases/$(date -u +%Y%m%dT%H%M%SZ)"
+# 同じ名前の版 (時計が戻った等) があれば、その版を書き換えず、下の trap で消さないよう、作る前に失敗させる
+mkdir -m 0755 "${release}"
 # 切り替える前に失敗したら、使われない新しい版を消す
 trap 'rm -rf "${release}"' EXIT
-install -d -m 0755 "${release}"
 install -m 0755 "${src}/switch2-controller-api" "${release}/"
 install -m 0644 "${src}/NUXBT-LICENSE" "${release}/"
 cp -R "${src}/static" "${release}/static"

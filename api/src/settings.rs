@@ -76,55 +76,39 @@ impl IpNetwork {
             Some((address, prefix)) => (address.parse::<IpAddr>().ok()?, Some(prefix.parse().ok()?)),
             None => (text.parse::<IpAddr>().ok()?, None),
         };
-        let bits = if address.is_ipv4() { 32 } else { 128 };
-        let network = Self {
-            address,
-            prefix: prefix.unwrap_or(bits),
-        };
+        let (bits, width) = address_bits(address);
+        let prefix = prefix.unwrap_or(width);
+        if prefix > width {
+            return None;
+        }
+        let network = Self { address, prefix };
         // 範囲の外の bit を立てた address (192.0.2.10/24 等) は、address と範囲のどちらを意図したか分からないので受け付けない
-        (network.prefix <= bits && network.has_no_host_bits()).then_some(network)
+        (network.network_bits(bits) == bits).then_some(network)
     }
 
-    /// address の、範囲の外の bit が 0 か。
-    fn has_no_host_bits(&self) -> bool {
-        let octets = match self.address {
-            IpAddr::V4(address) => address.octets().to_vec(),
-            IpAddr::V6(address) => address.octets().to_vec(),
-        };
-        let mut remaining = u32::from(self.prefix);
-        octets.iter().all(|octet| {
-            let bits = remaining.min(8);
-            remaining -= bits;
-            let mask = if bits == 0 { 0 } else { 0xFFu8 << (8 - bits) };
-            octet & !mask == 0
-        })
+    /// `bits` のうち、範囲の外の bit を 0 にしたもの。
+    fn network_bits(&self, bits: u128) -> u128 {
+        let (_, width) = address_bits(self.address);
+        let host_bits = u32::from(width - self.prefix);
+        // IPv6 の /0 は 128 bit の shift になり、u128 では溢れるので、すべての bit を落とす mask にする
+        bits & u128::MAX.checked_shl(host_bits).unwrap_or(0)
     }
 
     fn contains(&self, peer: IpAddr) -> bool {
         // IPv4 の接続を IPv6 の socket で受けると、接続元は IPv4-mapped の address になる
         let peer = peer.to_canonical();
-        match (self.address, peer) {
-            (IpAddr::V4(network), IpAddr::V4(peer)) => prefix_matches(&network.octets(), &peer.octets(), self.prefix),
-            (IpAddr::V6(network), IpAddr::V6(peer)) => prefix_matches(&network.octets(), &peer.octets(), self.prefix),
-            _ => false,
-        }
+        let (network, _) = address_bits(self.address);
+        let (peer_bits, _) = address_bits(peer);
+        self.address.is_ipv4() == peer.is_ipv4() && self.network_bits(peer_bits) == network
     }
 }
 
-fn prefix_matches(network: &[u8], peer: &[u8], prefix: u8) -> bool {
-    let mut remaining = u32::from(prefix);
-    for (network, peer) in network.iter().zip(peer) {
-        let bits = remaining.min(8);
-        if bits == 0 {
-            break;
-        }
-        let mask = 0xFFu8 << (8 - bits);
-        if network & mask != peer & mask {
-            return false;
-        }
-        remaining -= bits;
+/// address の bit 列 (下位に詰める) と、その bit 数。
+fn address_bits(address: IpAddr) -> (u128, u8) {
+    match address {
+        IpAddr::V4(address) => (u128::from(address.to_bits()), 32),
+        IpAddr::V6(address) => (address.to_bits(), 128),
     }
-    true
 }
 
 /// 設定の誤り。どの環境変数のどんな誤りかを示す。
