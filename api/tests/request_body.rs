@@ -28,7 +28,12 @@ fn body_without_a_json_content_type_returns_415() {
     let api = TestApi::new();
     let client = api.start_connected();
     for (path, body) in endpoints() {
-        for headers in [&[][..], &[("content-type", "text/plain")][..]] {
+        // +json の subtype を受け付けるのは application/ のときだけ
+        for headers in [
+            &[][..],
+            &[("content-type", "text/plain")][..],
+            &[("content-type", "text/example+json")][..],
+        ] {
             let reply = client.post_with(path, headers, Body::from(body.to_string()));
             assert_eq!(reply.status, StatusCode::UNSUPPORTED_MEDIA_TYPE, "{path} {headers:?}");
             assert_string_detail(&reply, path);
