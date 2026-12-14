@@ -181,7 +181,7 @@ web UI は、API の型を `web/src/api/openapi.json` (API の OpenAPI) から�
 
 minor / patch、`api/Cargo.lock` と `web/pnpm-lock.yaml` の再解決、CI の verify job が使う Debian の image の digest は、CI が通れば Renovate が自動で merge します。`mise.toml` の `[tools]` を手で変えたら、`mise lock` で `mise.lock` を追従させて同じ commit に含めます。
 
-共通ファイルは [dope-corp/template](https://github.com/dope-corp/template) から取り込んでいます。`@claude` のメンションへの応答 (`claude.yaml`) と週次の差分レビュー (`claude-sweep.yaml`) は、リポジトリの secret `CLAUDE_CODE_OAUTH_TOKEN` (`claude setup-token` で発行する) を使います。`mise run template-diff` で template の main との差分を表示します。
+共通ファイルは [dope-corp/template](https://github.com/dope-corp/template) から取り込んでいます。`@claude` のメンションへの応答 (`claude.yaml`) と週次の差分レビュー (`claude-sweep.yaml`) は、リポジトリの secret `CLAUDE_CODE_OAUTH_TOKEN` (`claude setup-token` で発行する) を使います。
 
 ### タスク
 
@@ -253,11 +253,5 @@ web UI (web/) を、ファイルを書き換えずに検査する (型・lint・
 - **Usage:** `pre-commit`
 
 全ファイルに pre-commit の hook を実行する (CI の prek job のうち online の検査を除く部分)
-
-## `template-diff`
-
-- **Usage:** `template-diff`
-
-共通ファイルを dope-corp/template の main と比べて差分を表示する
 <!-- /mise-tasks -->
 <!-- dprint-ignore-end -->
