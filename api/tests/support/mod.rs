@@ -130,6 +130,14 @@ struct World {
     sent: Vec<SessionCommand>,
     sessions: Vec<FakeSession>,
     next_start: Option<Start>,
+    /// 次に bluetoothd へ問い合わせている間に、今の session へ接続する Switch
+    connects_during_query: Option<&'static str>,
+    /// 次に session を止めている間に、止める session へ接続する Switch
+    connects_while_stopping: Option<&'static str>,
+    /// true なら、次の bluetoothd への問い合わせだけが失敗する
+    next_query_fails: bool,
+    /// true なら、次に session を止め終えた後、bluetoothd が問い合わせに答えなくなる
+    bluetoothd_stops_after_stopping: bool,
 }
 
 /// テストが決める Bluetooth の向こう側 (Switch と BlueZ) の状態と、session に届いたもの。
@@ -151,6 +159,10 @@ impl Default for Switches {
             sent: Vec::new(),
             sessions: Vec::new(),
             next_start: None,
+            connects_during_query: None,
+            connects_while_stopping: None,
+            next_query_fails: false,
+            bluetoothd_stops_after_stopping: false,
         })))
     }
 }
@@ -178,15 +190,21 @@ impl Switches {
     /// 今の session に `address` の Switch が接続し、player 1 を割り当てる。session の対象と別の Switch は、実際の session
     /// と同じく handshake の前に切られ、session の状態は変わらない。
     pub fn connect(&self, address: &str) {
+        let index = self
+            .world()
+            .sessions
+            .iter()
+            .rposition(|session| !session.stopped)
+            .expect("a controller exists");
+        self.connect_session(index, address);
+    }
+
+    /// `index` 番目に作った session に `address` の Switch が接続する ([`Self::connect`])。
+    fn connect_session(&self, index: usize, address: &str) {
         let address = self::address(address);
         let state = {
             let mut world = self.world();
-            let session = world
-                .sessions
-                .iter_mut()
-                .rev()
-                .find(|session| !session.stopped)
-                .expect("a controller exists");
+            let session = &mut world.sessions[index];
             if *session.target.get_or_insert(address) != address {
                 return;
             }
@@ -235,6 +253,17 @@ impl Switches {
         self.world().next_start = Some(Start::ConnectsWhileInitializing);
     }
 
+    /// 次の bluetoothd への問い合わせの応答を待つ間に、`address` の Switch が今の session へ接続する ([`Self::connect`])。
+    /// 問い合わせが失敗するときも接続する。
+    pub fn connect_during_next_query(&self, address: &'static str) {
+        self.world().connects_during_query = Some(address);
+    }
+
+    /// 次に session を止め終えるまでに、`address` の Switch が止める session へ接続する ([`Self::connect`])。
+    pub fn connect_while_next_stopping(&self, address: &'static str) {
+        self.world().connects_while_stopping = Some(address);
+    }
+
     pub fn created(&self) -> Vec<Option<String>> {
         self.world()
             .created
@@ -261,6 +290,16 @@ impl Switches {
         }
     }
 
+    /// 次に session を止め終えた後、bluetoothd が動かなくなる ([`Self::set_bluetoothd_available`] の false)。
+    pub fn stop_bluetoothd_after_next_stopping(&self) {
+        self.world().bluetoothd_stops_after_stopping = true;
+    }
+
+    /// 次の bluetoothd への問い合わせだけが失敗する (bluetoothd が一時的に応答しない)。
+    pub fn fail_next_query(&self) {
+        self.world().next_query_fails = true;
+    }
+
     pub fn set_bluetoothd_available(&self, available: bool) {
         self.world().bluetoothd_available = available;
     }
@@ -280,11 +319,19 @@ impl Switches {
 
 impl Bluetooth for Switches {
     fn objects(&self) -> Result<BluezObjects, AdapterUnavailableError> {
-        let (available, hangs) = {
+        let (available, hangs, connecting) = {
             let mut world = self.world();
             world.queries += 1;
-            (world.bluetoothd_available, world.bluetoothd_hangs)
+            let fails = std::mem::take(&mut world.next_query_fails);
+            (
+                world.bluetoothd_available && !fails,
+                world.bluetoothd_hangs,
+                world.connects_during_query.take(),
+            )
         };
+        if let Some(address) = connecting {
+            self.connect(address);
+        }
         if !available {
             return Err(AdapterUnavailableError(
                 "org.freedesktop.DBus.Error.ServiceUnknown: bluetoothd is not running".to_owned(),
@@ -413,7 +460,16 @@ impl Session for FakeSessionHandle {
     }
 
     fn stop(self: Box<Self>) -> SessionState {
-        self.switches.world().sessions[self.index].stopped = true;
+        let connecting = self.switches.world().connects_while_stopping.take();
+        if let Some(address) = connecting {
+            self.switches.connect_session(self.index, address);
+        }
+        let mut world = self.switches.world();
+        world.sessions[self.index].stopped = true;
+        if std::mem::take(&mut world.bluetoothd_stops_after_stopping) {
+            world.bluetoothd_available = false;
+        }
+        drop(world);
         self.state()
     }
 }

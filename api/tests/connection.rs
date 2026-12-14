@@ -221,6 +221,88 @@ fn reconnect_while_connected_to_a_bonded_switch_connects_again() {
     assert_eq!(api.switches.created(), created(&[None, Some(BONDED_SWITCH)]));
 }
 
+/// `target` を対象にして controller を作ってから、ペアリングを待ち受ける API。
+fn start_pairing_after_targeting(api: &TestApi, target: &'static str) -> support::Client {
+    let client = api.start_with(with_target(target));
+    wait_until(|| api.switches.created().len() == 1);
+    assert_eq!(client.post("/api/pair").status, StatusCode::ACCEPTED);
+    client
+}
+
+#[test]
+fn reconnect_without_address_targets_the_switch_that_pairs_while_the_link_key_is_queried() {
+    let api = TestApi::new();
+    api.switches.set_device(BONDED_SWITCH, BONDED);
+    let client = start_pairing_after_targeting(&api, OTHER_SWITCH);
+    api.switches.connect_during_next_query(BONDED_SWITCH);
+    let response = client.post("/api/reconnect");
+    assert_eq!(response.status, StatusCode::ACCEPTED);
+    assert_eq!(response.json()["switch_address"], BONDED_SWITCH);
+    assert_eq!(response.json()["mode"], "reconnect");
+    assert_eq!(api.switches.created(), created(&[None, None, Some(BONDED_SWITCH)]));
+}
+
+#[test]
+fn reconnect_without_address_keeps_the_switch_that_paired_when_the_link_key_query_fails() {
+    let api = TestApi::new();
+    let client = start_pairing_after_targeting(&api, OTHER_SWITCH);
+    api.switches.set_bluetoothd_available(false);
+    api.switches.connect_during_next_query(PAIRED_SWITCH);
+    let response = client.post("/api/reconnect");
+    assert_eq!(response.status, StatusCode::SERVICE_UNAVAILABLE);
+    let body = client.status();
+    assert_eq!(body["switch_address"], PAIRED_SWITCH);
+    assert_eq!(body["mode"], "reconnect");
+    assert_eq!(body["state"], "connected");
+}
+
+#[test]
+fn reconnect_without_address_asks_again_when_the_same_switch_pairs_while_the_failing_link_key_query_runs() {
+    let api = TestApi::new();
+    api.switches.set_device(BONDED_SWITCH, BONDED);
+    let client = start_pairing_after_targeting(&api, BONDED_SWITCH);
+    // 同じ Switch と再ペアリングすると link key だけが替わりうるので、対象が同じでも問い合わせ直す
+    api.switches.fail_next_query();
+    api.switches.connect_during_next_query(BONDED_SWITCH);
+    let response = client.post("/api/reconnect");
+    assert_eq!(response.status, StatusCode::ACCEPTED);
+    assert_eq!(response.json()["switch_address"], BONDED_SWITCH);
+    assert_eq!(
+        api.switches.created(),
+        created(&[Some(BONDED_SWITCH), None, Some(BONDED_SWITCH)])
+    );
+}
+
+#[test]
+fn reconnect_without_address_reconnects_soon_to_the_switch_that_pairs_while_pairing_stops() {
+    let api = TestApi::new();
+    api.switches.set_device(BONDED_SWITCH, BONDED);
+    let client = start_pairing_after_targeting(&api, OTHER_SWITCH);
+    api.switches.connect_while_next_stopping(BONDED_SWITCH);
+    let response = client.post("/api/reconnect");
+    assert_eq!(response.status, StatusCode::ACCEPTED);
+    assert_eq!(response.json()["switch_address"], BONDED_SWITCH);
+    assert_eq!(response.json()["mode"], "reconnect");
+    // RETRY_INTERVAL を待たずに (時計を進めずに)、見張りがペアリングした Switch へ接続し直す
+    wait_until(|| api.switches.created() == created(&[None, None, Some(BONDED_SWITCH)]));
+}
+
+#[test]
+fn reconnect_without_address_accepts_the_switch_that_pairs_while_pairing_stops_even_if_bluetoothd_then_fails() {
+    let api = TestApi::new();
+    api.switches.set_device(BONDED_SWITCH, BONDED);
+    let client = start_pairing_after_targeting(&api, OTHER_SWITCH);
+    api.switches.connect_while_next_stopping(BONDED_SWITCH);
+    api.switches.stop_bluetoothd_after_next_stopping();
+    // 待ち受けを止めて接続を切った後は、問い合わせ直して失敗で断らない
+    let response = client.post("/api/reconnect");
+    assert_eq!(response.status, StatusCode::ACCEPTED);
+    assert_eq!(response.json()["switch_address"], BONDED_SWITCH);
+    assert_eq!(response.json()["mode"], "reconnect");
+    // bluetoothd が答えないので見張りは controller を作れず、状態は作っている途中 (initializing) のまま残らない
+    wait_until(|| client.status()["state"] == "disconnected");
+}
+
 #[test]
 fn reconnect_when_bluetoothd_does_not_answer_returns_503_and_keeps_the_target() {
     let api = TestApi::new();
