@@ -27,6 +27,8 @@ required-checks:
     branches: [main]
   - name: verify
     branches: [main]
+  - name: verify (arm64)
+    branches: [main]
   - name: gitleaks / gitleaks
     branches: [main]
   - name: pr-title / pr-title
