@@ -14,7 +14,7 @@ typos = "1.53.0"
 zizmor = "1.33.1"
 # shellcheck hook と、PATH の shellcheck で run: を検査する jactionlint が使う。ローカルと CI で揃えて pin する
 shellcheck = "0.12.0"
-# template-diff task と claude-sweep の reusable workflow が使う
+# claude-sweep の reusable workflow が使う
 gh = "2.106.1"
 # web UI (web/) の build と検査
 node = "26.14.0"
@@ -172,35 +172,6 @@ scp -rq "$work/stage" "$DEPLOY_HOST:$remote_dir"
 # tty を割り当てない (-T)。割り当てると、手元の deploy が中断したときに接続先が SIGHUP で途中 (API を止めた後を含む) で
 # 終わる。tty が無いので、パスワードを求める sudo は入力を待たずに失敗させる (-n)
 ssh -T "$DEPLOY_HOST" "sudo -n bash $remote_dir/stage/deploy/install.sh $remote_dir/stage"
-'''
-
-[tasks.template-diff]
-description = "共通ファイルを dope-corp/template の main と比べて差分を表示する"
-run = '''
-#!/usr/bin/env bash
-set -euo pipefail
-repo="dope-corp/template"
-# 比べる対象は template の main にあるファイル。README.md / CODEOWNERS / mise.lock はリポジトリごとに書き換えるので比べない
-# 一覧と内容を同じ版で比べ、パスを URL に埋め込まないよう、内容は blob の SHA で取得する
-entries="$(gh api "repos/${repo}/git/trees/main?recursive=1" \
-  --jq '.tree[] | select(.type == "blob") | select(.path != "README.md" and .path != ".github/CODEOWNERS" and .path != "mise.lock") | "\(.sha)\t\(.path)"')"
-upstream="$(mktemp)"
-trap 'rm -f "${upstream}"' EXIT
-failed=0
-while IFS=$'\t' read -r sha f; do
-  if [[ ! -f "${f}" ]]; then
-    echo "!! ${f}: missing locally"
-    continue
-  fi
-  # 取得できないファイルは比べられていないので、最後に失敗にする
-  if ! gh api "repos/${repo}/git/blobs/${sha}" -H 'Accept: application/vnd.github.raw+json' > "${upstream}"; then
-    echo "!! ${f}: fetch failed" >&2
-    failed=1
-    continue
-  fi
-  diff -u --label "template/${f}" --label "${f}" "${upstream}" "${f}" || true
-done <<< "${entries}"
-exit "${failed}"
 '''
 
 [env]
