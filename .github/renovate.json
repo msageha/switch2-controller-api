@@ -1,6 +1,6 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "extends": ["github>dope-corp/.github:renovate-preset#v2.0.0"],
+  "extends": ["github>dope-corp/.github:renovate-preset#v2.4.0"],
   "cargo": {
     "description": "api/Cargo.lock の推移的な依存を lock file maintenance で更新する。7 日の猶予は .cargo/config.toml の global-min-publish-age で cargo が守る",
     "lockFileMaintenance": { "enabled": true }

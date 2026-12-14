@@ -12,13 +12,14 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+# job の name は required status check の名前 "<この job の name> / <本体の job の name>" になる。
+# 変えるときは ruleset と .github/jactionlint.yaml の required-checks も揃える
 jobs:
   pr-title:
     name: pr-title
     permissions:
       contents: read
-    uses: dope-corp/.github/.github/workflows/reusable-pr-title.yaml@d1e644716dea1317e4690596678f4822de55047d # v2.0.0
+    uses: dope-corp/.github/.github/workflows/reusable-pr-title.yaml@a08b4b3261b8b80b690b7e1645899e4cd40f513d # v2.4.0
     with:
-      # 省略すると mise-action が公開から 24 時間たった最新版を選ぶので、mise 本体も版を固定して 7 日の猶予をかける
       # renovate: depName=jdx/mise
-      mise-version: 2026.12.2
+      mise-version: 2026.12.4

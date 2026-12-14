@@ -5,13 +5,14 @@
 !/.github/
 !/.github/**/
 !/.github/CODEOWNERS
-!/.github/PULL_REQUEST_TEMPLATE.md
 !/.github/ISSUE_TEMPLATE/config.yml
 !/.github/ISSUE_TEMPLATE/bug_report.yaml
 !/.github/ISSUE_TEMPLATE/feature_request.yaml
 !/.github/jactionlint.yaml
 !/.github/renovate.json
 !/.github/workflows/ci.yaml
+!/.github/workflows/claude.yaml
+!/.github/workflows/claude-sweep.yaml
 !/.github/workflows/pr-title.yaml
 
 !/.config/
@@ -26,6 +27,7 @@
 !/.cargo/
 !/.cargo/config.toml
 !/mise.lock
+!/fnox.toml
 !/.pre-commit-config.yaml
 !/typos.toml
 
