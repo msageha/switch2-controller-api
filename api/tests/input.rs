@@ -371,21 +371,34 @@ fn invalid_input_is_not_echoed_in_the_error() {
     let api = TestApi::new();
     let client = api.start_connected();
     let secret = "x".repeat(1000);
-    for body in [
-        format!(r#"{{"buttons": ["a"], "duration": NaN, "input_epoch": "{secret}"}}"#),
-        format!(r#"{{"buttons": ["{secret}"]}}"#),
-        format!(r#"{{"buttons": ["a"], "duration": "{secret}"}}"#),
+    for (body, status) in [
+        (
+            format!(r#"{{"buttons": ["a"], "duration": NaN, "input_epoch": "{secret}"}}"#),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            format!(r#"{{"buttons": ["{secret}"]}}"#),
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+        (
+            format!(r#"{{"buttons": ["a"], "duration": "{secret}"}}"#),
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
     ] {
         let response = client.post_with("/api/press", &[("content-type", "application/json")], Body::from(body));
-        assert_eq!(response.status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(response.status, status);
         let detail = response.json()["detail"].clone();
-        assert!(
-            detail
-                .as_array()
-                .expect("a list")
-                .iter()
-                .all(|error| error.get("input").is_none())
-        );
+        if status == StatusCode::BAD_REQUEST {
+            assert!(detail.is_string());
+        } else {
+            assert!(
+                detail
+                    .as_array()
+                    .expect("a list")
+                    .iter()
+                    .all(|error| error.get("input").is_none())
+            );
+        }
         assert!(!detail.to_string().contains(&secret));
     }
 }

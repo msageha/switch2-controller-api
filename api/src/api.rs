@@ -1,5 +1,6 @@
 //! /api の endpoint: 要求の body の検証、Controller の呼び出し、応答の形と OpenAPI の schema。
 
+use std::cell::LazyCell;
 use std::sync::Arc;
 
 use axum::Json;
@@ -104,7 +105,7 @@ pub(crate) struct ReconnectRequest {
 
 impl ReconnectRequest {
     /// 省いた body は None。
-    fn from_body(headers: &HeaderMap, body: &Bytes) -> Result<Option<Self>, ValidationErrors> {
+    fn from_body(headers: &HeaderMap, body: &Bytes) -> Result<Option<Self>, Response> {
         let Some(mut fields) = Fields::of_optional_body(headers, body)? else {
             return Ok(None);
         };
@@ -134,20 +135,25 @@ impl ReconnectRequest {
             status = 202,
             body = Status,
             description = "再接続か待ち受けの今の状態。作る途中で controller が止まったときは state が crashed で、error に理由が\
-                           ある (RETRY_INTERVAL 秒以内に作り直す)"
+                           ある (RETRY_INTERVAL 秒以内に作り直す)。switch_address を省き、処理の間にペアリングの待ち受けに Switch が\
+                           接続したときは、その Switch を対象にする (待ち受けを止める間に接続したときは、その接続を切り、1 秒\
+                           ほど後にその Switch へ自動で接続し直す)。状態は応答を作った時点のもの"
         ),
+        (status = 400, body = ErrorResponse, description = "body を JSON として読めない"),
         (
             status = 409,
             body = ErrorResponse,
             description = "switch_address を省いたが再接続の対象が無い。または Switch に接続していて、接続し直す相手の link key が\
                            無い (先に /api/disconnect を送る)"
         ),
+        (status = 415, body = ErrorResponse, description = "body があり、Content-Type が JSON (application/json か application/*+json) でない"),
         (status = 422, body = ValidationErrorResponse),
         (
             status = 503,
             body = ErrorResponse,
             description = "bluetoothd に問い合わせられないか、使えるアダプタが無いか、kernel が対象との接続の切断や link key の\
-                           戻しに失敗した。link key の有無を問い合わせられなかったときは、何も変えない。controller を作り始め\
+                           戻しに失敗した。link key の有無を問い合わせられなかったときは、今の接続を切らず、対象も\
+                           変えない (その間にペアリングの待ち受けに接続した Switch は対象になる)。controller を作り始め\
                            られなかったときは、今の接続を切り、対象と mode を変えたうえで、RETRY_INTERVAL ごとに作り直す"
         ),
     )
@@ -192,7 +198,7 @@ pub(crate) struct PressRequest {
 }
 
 impl PressRequest {
-    fn from_body(headers: &HeaderMap, body: &Bytes) -> Result<Self, ValidationErrors> {
+    fn from_body(headers: &HeaderMap, body: &Bytes) -> Result<Self, Response> {
         let mut fields = Fields::of_required_body(headers, body)?;
         let buttons = fields.buttons("buttons");
         let duration = fields.duration("duration", 0.1);
@@ -226,7 +232,7 @@ pub(crate) struct StickRequest {
 }
 
 impl StickRequest {
-    fn from_body(headers: &HeaderMap, body: &Bytes) -> Result<Self, ValidationErrors> {
+    fn from_body(headers: &HeaderMap, body: &Bytes) -> Result<Self, Response> {
         let mut fields = Fields::of_required_body(headers, body)?;
         let stick = fields.stick("stick");
         let x = fields.stick_position("x");
@@ -268,7 +274,7 @@ pub(crate) struct MacroRequest {
 }
 
 impl MacroRequest {
-    fn from_body(headers: &HeaderMap, body: &Bytes) -> Result<Self, ValidationErrors> {
+    fn from_body(headers: &HeaderMap, body: &Bytes) -> Result<Self, Response> {
         let mut fields = Fields::of_required_body(headers, body)?;
         let input = fields.macro_source("macro");
         let input_epoch = fields.input_epoch();
@@ -305,7 +311,9 @@ async fn send_input(
     request_body = PressRequest,
     responses(
         (status = 202, body = QueuedResponse),
+        (status = 400, body = ErrorResponse, description = "body を JSON として読めない"),
         (status = 409, body = ErrorResponse, description = "Switch に接続していない。または input_epoch が今の値と違う"),
+        (status = 415, body = ErrorResponse, description = "body があり、Content-Type が JSON (application/json か application/*+json) でない"),
         (status = 422, body = ValidationErrorResponse),
         (
             status = 429,
@@ -333,7 +341,9 @@ pub(crate) async fn press(
     request_body = StickRequest,
     responses(
         (status = 202, body = QueuedResponse),
+        (status = 400, body = ErrorResponse, description = "body を JSON として読めない"),
         (status = 409, body = ErrorResponse, description = "Switch に接続していない。または input_epoch が今の値と違う"),
+        (status = 415, body = ErrorResponse, description = "body があり、Content-Type が JSON (application/json か application/*+json) でない"),
         (status = 422, body = ValidationErrorResponse),
         (
             status = 429,
@@ -360,7 +370,9 @@ pub(crate) async fn stick(
     request_body = MacroRequest,
     responses(
         (status = 202, body = QueuedResponse),
+        (status = 400, body = ErrorResponse, description = "body を JSON として読めない"),
         (status = 409, body = ErrorResponse, description = "Switch に接続していない。または input_epoch が今の値と違う"),
+        (status = 415, body = ErrorResponse, description = "body があり、Content-Type が JSON (application/json か application/*+json) でない"),
         (
             status = 422,
             body = ValidationErrorResponse,
@@ -393,7 +405,7 @@ pub(crate) struct ClearRequest {
 
 impl ClearRequest {
     /// 省いた body は None。
-    fn from_body(headers: &HeaderMap, body: &Bytes) -> Result<Option<Self>, ValidationErrors> {
+    fn from_body(headers: &HeaderMap, body: &Bytes) -> Result<Option<Self>, Response> {
         let Some(mut fields) = Fields::of_optional_body(headers, body)? else {
             return Ok(None);
         };
@@ -427,12 +439,14 @@ pub(crate) struct ClearResponse {
     request_body(content = Option<ClearRequest>),
     responses(
         (status = 202, body = ClearResponse),
+        (status = 400, body = ErrorResponse, description = "body を JSON として読めない"),
         (
             status = 409,
             body = ErrorResponse,
             description = "input_epoch が今の値と違う (読んだ後に止められたか、接続が替わった。接続していないときを含む)。\
                            止めずに断る"
         ),
+        (status = 415, body = ErrorResponse, description = "body があり、Content-Type が JSON (application/json か application/*+json) でない"),
         (status = 422, body = ValidationErrorResponse),
     )
 )]
@@ -491,17 +505,13 @@ impl IntoResponse for ValidationErrors {
 }
 
 /// JSON の object の body。`required` でなければ、空の body と null を None にする。
-fn parse_object(headers: &HeaderMap, body: &Bytes, required: bool) -> Result<Option<Fields>, ValidationErrors> {
-    let not_an_object = || {
-        ValidationErrors::one(
-            "model_attributes_type",
-            vec!["body".into()],
-            "Input should be a valid dictionary or object to extract fields from",
-        )
-    };
+///
+/// body を JSON として読めなければ 400、JSON の media type でなければ 415 (RFC 9110 15.5.1・15.5.16)、JSON の値が object
+/// でない・必須の body が無ければ、ほかの field の誤りと同じ 422 を返す。
+fn parse_object(headers: &HeaderMap, body: &Bytes, required: bool) -> Result<Option<Fields>, Response> {
     if body.is_empty() {
         return if required {
-            Err(ValidationErrors::one("missing", vec!["body".into()], "Field required"))
+            Err(ValidationErrors::one("missing", vec!["body".into()], "Field required").into())
         } else {
             Ok(None)
         };
@@ -510,13 +520,19 @@ fn parse_object(headers: &HeaderMap, body: &Bytes, required: bool) -> Result<Opt
         .get(header::CONTENT_TYPE)
         .and_then(|content_type| content_type.to_str().ok());
     if !content_type.is_some_and(is_json) {
-        return Err(not_an_object());
+        return Err(error_response(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "the request body must be JSON (Content-Type: application/json)",
+        ));
     }
     let value: Value = serde_json::from_slice(body).map_err(|error| {
-        ValidationErrors::one(
-            "json_invalid",
-            vec!["body".into(), error.column().into()],
-            format!("JSON decode error at line {} column {}", error.line(), error.column()),
+        error_response(
+            StatusCode::BAD_REQUEST,
+            format!(
+                "the request body is not valid JSON: error at line {} column {}",
+                error.line(),
+                error.column()
+            ),
         )
     })?;
     match value {
@@ -525,7 +541,12 @@ fn parse_object(headers: &HeaderMap, body: &Bytes, required: bool) -> Result<Opt
             errors: Vec::new(),
         })),
         Value::Null if !required => Ok(None),
-        _ => Err(not_an_object()),
+        _ => Err(ValidationErrors::one(
+            "model_attributes_type",
+            vec!["body".into()],
+            "Input should be a valid dictionary or object to extract fields from",
+        )
+        .into()),
     }
 }
 
@@ -557,11 +578,11 @@ struct Fields {
 }
 
 impl Fields {
-    fn of_required_body(headers: &HeaderMap, body: &Bytes) -> Result<Self, ValidationErrors> {
+    fn of_required_body(headers: &HeaderMap, body: &Bytes) -> Result<Self, Response> {
         Ok(parse_object(headers, body, true)?.expect("a required body is present"))
     }
 
-    fn of_optional_body(headers: &HeaderMap, body: &Bytes) -> Result<Option<Self>, ValidationErrors> {
+    fn of_optional_body(headers: &HeaderMap, body: &Bytes) -> Result<Option<Self>, Response> {
         parse_object(headers, body, false)
     }
 
@@ -601,6 +622,7 @@ impl Fields {
             );
         }
         let mut buttons = Vec::with_capacity(items.len());
+        let names = LazyCell::new(button_names);
         for (index, item) in items.iter().enumerate() {
             match item.as_str().and_then(button_from_name) {
                 Some(button) => buttons.push(button),
@@ -608,7 +630,7 @@ impl Fields {
                     self.errors.push(ValidationErrorItem {
                         r#type: "enum",
                         loc: vec!["body".into(), field.into(), index.into()],
-                        msg: format!("Input should be one of {}", button_names()),
+                        msg: format!("Input should be one of {}", *names),
                     });
                 }
             }
@@ -751,6 +773,10 @@ impl From<RequestError> for Response {
     }
 }
 
+pub(crate) fn error_response(status: StatusCode, detail: impl Into<String>) -> Response {
+    (status, Json(ErrorResponse { detail: detail.into() })).into_response()
+}
+
 /// 要求を受け付けられない理由を、HTTP の応答にする。
 impl IntoResponse for RequestError {
     fn into_response(self) -> Response {
@@ -766,13 +792,7 @@ impl IntoResponse for RequestError {
             }
             _ => None,
         };
-        let mut response = (
-            status,
-            Json(ErrorResponse {
-                detail: self.to_string(),
-            }),
-        )
-            .into_response();
+        let mut response = error_response(status, self.to_string());
         if let Some(retry_after) = retry_after {
             response.headers_mut().insert(
                 header::RETRY_AFTER,

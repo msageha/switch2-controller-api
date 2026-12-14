@@ -3,7 +3,7 @@
 #[error("{0}")]
 pub struct AdapterUnavailableError(pub String);
 
-/// API の要求を受け付けられない理由。HTTP の応答の status は [`crate::app`] が決める。
+/// API の要求を受け付けられない理由。HTTP の応答の status は [`crate::api`] が決める。
 #[derive(Debug, thiserror::Error)]
 pub enum RequestError {
     /// 再接続の対象の Switch に接続していない (再接続の対象が無いときを含む)

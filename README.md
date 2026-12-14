@@ -35,7 +35,7 @@ DEPLOY_HOST=<user>@<host> mise run deploy
 
 `deploy/install.sh` が接続先で次を行います。
 
-1. BlueZ を apt で入れる
+1. BlueZ が入っていなければ apt で入れる (入っている BlueZ は更新しません。更新は bluetoothd を起動し直し、稼働中の API も止めるので、host の package の更新で行います)
 2. 実行ファイルと web UI を `/opt/switch2-controller-api/releases/` の下の新しい directory に置く
 3. 新しい版が動き、今の設定 (`/etc/switch2-controller-api.env`) を受け付けることを確かめる
 4. bluetoothd を plugin なしで起動する drop-in (`deploy/bluetooth-override.conf` を `/etc/systemd/system/bluetooth.service.d/switch2-controller-api.conf` に置く) と、API の systemd unit (`deploy/switch2-controller-api.service`) を入れる

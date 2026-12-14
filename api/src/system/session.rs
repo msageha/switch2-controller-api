@@ -2,6 +2,7 @@
 //! 132 Hz で送る。切断を検知すると、同じ Switch へ再接続を試し、だめなら待ち受けに戻る。
 
 use std::collections::HashMap;
+use std::convert::Infallible;
 use std::mem;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -287,16 +288,8 @@ impl<'a> Server<'a> {
         }
         self.shared.update(|state| state.phase = SessionPhase::Handshaking);
         let accepted_at = Instant::now();
-        let expired = || {
-            (accepted_at.elapsed() > HANDSHAKE_TIMEOUT).then(|| {
-                Failure::Fatal(format!(
-                    "the Switch connected, but the connection did not finish within {}s",
-                    HANDSHAKE_TIMEOUT.as_secs()
-                ))
-            })
-        };
         // HID では Switch が control channel を先につなぐので、interrupt channel を受けた時点で 2 本ともつながっている
-        let (control, control_peer) = control.accept(self.stop(), || expired().map_or(Ok(()), Err))??;
+        let (control, control_peer) = control.accept(self.stop(), || check_handshake_deadline(accepted_at))??;
         // 2 本は同じ Switch のものでなければ、HID の接続にならない
         if control_peer != peer {
             return Err(Failure::Connection(std::io::Error::other(format!(
@@ -362,11 +355,8 @@ impl<'a> Server<'a> {
             if self.stop().load(Ordering::SeqCst) {
                 return Err(Failure::Stopped);
             }
-            if deadline_from.is_some_and(|accepted_at| accepted_at.elapsed() > HANDSHAKE_TIMEOUT) {
-                return Err(Failure::Fatal(format!(
-                    "the Switch connected, but the connection did not finish within {}s",
-                    HANDSHAKE_TIMEOUT.as_secs()
-                )));
+            if let Some(accepted_at) = deadline_from {
+                check_handshake_deadline(accepted_at)?;
             }
             let reply = interrupt
                 .try_recv(&mut buffer)?
@@ -407,6 +397,19 @@ impl<'a> Server<'a> {
 
     fn main_loop(&mut self, mut connection: HidConnection) -> Result<(), Failure> {
         let mut clock = LoopClock::default();
+        loop {
+            let Err(failure) = self.send_reports(&connection, &mut clock);
+            // Switch がスリープや切断で接続を切った
+            let Failure::Connection(error) = failure else {
+                return Err(failure);
+            };
+            debug!("connection lost: {error}");
+            connection = self.restore_connection()?;
+        }
+    }
+
+    /// `connection` で、周期ごとに Switch の report に応え、入力の report を送る。接続が切れるまで続ける。
+    fn send_reports(&mut self, connection: &HidConnection, clock: &mut LoopClock) -> Result<Infallible, Failure> {
         // 何も押していないときは、report が変わったときと、接続を保つために 1 秒ごとにだけ送る (「持ちかた/順番を変える」の
         // 画面で送り続けると、Switch の処理が追いつかない)
         let mut cached_report: Option<[u8; REPORT_SIZE - 3]> = None;
@@ -415,18 +418,7 @@ impl<'a> Server<'a> {
         let mut reported_player = self.protocol.player;
         loop {
             clock.wait_next_cycle(self.stop())?;
-            let reply = match connection.interrupt.try_recv(&mut buffer) {
-                Ok(length) => length.filter(|length| *length > 0),
-                // Switch がスリープや切断で接続を切った
-                Err(error) => {
-                    debug!("connection lost during recv: {error}");
-                    connection = self.save_connection()?;
-                    cached_report = None;
-                    tick = 1;
-                    reported_player = self.protocol.player;
-                    continue;
-                }
-            };
+            let reply = connection.interrupt.try_recv(&mut buffer)?.filter(|length| *length > 0);
             self.take_commands();
             self.protocol.process(reply.map(|length| &buffer[..length]));
             if let Some(input) = self.input.start_cycle() {
@@ -442,14 +434,7 @@ impl<'a> Server<'a> {
                     }
                     // 送る余地が無い。入力の行を進めずに、次の周期に同じ入力を送り直す
                     Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => continue,
-                    Err(error) => {
-                        debug!("connection lost during send: {error}");
-                        connection = self.save_connection()?;
-                        cached_report = None;
-                        tick = 1;
-                        reported_player = self.protocol.player;
-                        continue;
-                    }
+                    Err(error) => return Err(error.into()),
                 }
             }
             // 行の終わりと完了は、この周期の入力を送れた (前と同じ report で、送らなくてよかった) 後に決める
@@ -484,7 +469,7 @@ impl<'a> Server<'a> {
     }
 
     /// 切断を検知した後に接続を作り直す。同じ Switch へ再接続を試し、だめなら待ち受けに戻る。
-    fn save_connection(&mut self) -> Result<HidConnection, Failure> {
+    fn restore_connection(&mut self) -> Result<HidConnection, Failure> {
         // 切断の前の入力を再接続の後に実行しないよう、接続の番号を進めて積んだ入力を捨てる。番号と reconnecting は同時に
         // 書き、API が新しい番号と connected を同時に読んで、切断の後の入力を新しい番号で受け付けることが無いようにする
         self.connection += 1;
@@ -530,6 +515,17 @@ impl<'a> Server<'a> {
         });
         Ok(connection)
     }
+}
+
+/// 待ち受けに Switch が接続した `accepted_at` から [`HANDSHAKE_TIMEOUT`] を過ぎていれば、session を止める失敗。
+fn check_handshake_deadline(accepted_at: Instant) -> Result<(), Failure> {
+    if accepted_at.elapsed() > HANDSHAKE_TIMEOUT {
+        return Err(Failure::Fatal(format!(
+            "the Switch connected, but the connection did not finish within {}s",
+            HANDSHAKE_TIMEOUT.as_secs()
+        )));
+    }
+    Ok(())
 }
 
 /// 待ち受けの間に、接続と切断を 2 回繰り返した機器を BlueZ から消す thread。接続に問題があるときに起き、機器を消すと直る。

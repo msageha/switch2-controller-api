@@ -44,8 +44,28 @@
               }
             }
           },
+          "400": {
+            "description": "body を JSON として読めない",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "409": {
             "description": "input_epoch が今の値と違う (読んだ後に止められたか、接続が替わった。接続していないときを含む)。止めずに断る",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "body があり、Content-Type が JSON (application/json か application/*+json) でない",
             "content": {
               "application/json": {
                 "schema": {
@@ -132,8 +152,28 @@
               }
             }
           },
+          "400": {
+            "description": "body を JSON として読めない",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "409": {
             "description": "Switch に接続していない。または input_epoch が今の値と違う",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "body があり、Content-Type が JSON (application/json か application/*+json) でない",
             "content": {
               "application/json": {
                 "schema": {
@@ -232,8 +272,28 @@
               }
             }
           },
+          "400": {
+            "description": "body を JSON として読めない",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "409": {
             "description": "Switch に接続していない。または input_epoch が今の値と違う",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "body があり、Content-Type が JSON (application/json か application/*+json) でない",
             "content": {
               "application/json": {
                 "schema": {
@@ -299,7 +359,7 @@
         },
         "responses": {
           "202": {
-            "description": "再接続か待ち受けの今の状態。作る途中で controller が止まったときは state が crashed で、error に理由がある (RETRY_INTERVAL 秒以内に作り直す)",
+            "description": "再接続か待ち受けの今の状態。作る途中で controller が止まったときは state が crashed で、error に理由がある (RETRY_INTERVAL 秒以内に作り直す)。switch_address を省き、処理の間にペアリングの待ち受けに Switch が接続したときは、その Switch を対象にする (待ち受けを止める間に接続したときは、その接続を切り、1 秒ほど後にその Switch へ自動で接続し直す)。状態は応答を作った時点のもの",
             "content": {
               "application/json": {
                 "schema": {
@@ -308,8 +368,28 @@
               }
             }
           },
+          "400": {
+            "description": "body を JSON として読めない",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "409": {
             "description": "switch_address を省いたが再接続の対象が無い。または Switch に接続していて、接続し直す相手の link key が無い (先に /api/disconnect を送る)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "body があり、Content-Type が JSON (application/json か application/*+json) でない",
             "content": {
               "application/json": {
                 "schema": {
@@ -328,7 +408,7 @@
             }
           },
           "503": {
-            "description": "bluetoothd に問い合わせられないか、使えるアダプタが無いか、kernel が対象との接続の切断や link key の戻しに失敗した。link key の有無を問い合わせられなかったときは、何も変えない。controller を作り始められなかったときは、今の接続を切り、対象と mode を変えたうえで、RETRY_INTERVAL ごとに作り直す",
+            "description": "bluetoothd に問い合わせられないか、使えるアダプタが無いか、kernel が対象との接続の切断や link key の戻しに失敗した。link key の有無を問い合わせられなかったときは、今の接続を切らず、対象も変えない (その間にペアリングの待ち受けに接続した Switch は対象になる)。controller を作り始められなかったときは、今の接続を切り、対象と mode を変えたうえで、RETRY_INTERVAL ごとに作り直す",
             "content": {
               "application/json": {
                 "schema": {
@@ -385,8 +465,28 @@
               }
             }
           },
+          "400": {
+            "description": "body を JSON として読めない",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "409": {
             "description": "Switch に接続していない。または input_epoch が今の値と違う",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "body があり、Content-Type が JSON (application/json か application/*+json) でない",
             "content": {
               "application/json": {
                 "schema": {

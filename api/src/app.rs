@@ -9,11 +9,10 @@ use axum::body::Body;
 use axum::extract::{ConnectInfo, Request, State};
 use axum::http::{Method, StatusCode, header};
 use axum::middleware::{self, Next};
-use axum::response::{IntoResponse, Response};
+use axum::response::Response;
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use http_body_util::{BodyExt, LengthLimitError, Limited};
-use serde_json::json;
 use tokio::net::TcpListener;
 use utoipa::OpenApi;
 
@@ -73,10 +72,6 @@ pub fn openapi() -> utoipa::openapi::OpenApi {
     ApiDoc::openapi()
 }
 
-fn error(status: StatusCode, detail: &str) -> Response {
-    (status, Json(json!({ "detail": detail }))).into_response()
-}
-
 async fn reject_cross_site_and_oversized_requests(
     State(settings): State<Arc<Settings>>,
     request: Request,
@@ -90,10 +85,10 @@ async fn reject_cross_site_and_oversized_requests(
         .and_then(|host| host.to_str().ok())
         .unwrap_or_default();
     let Some(host_name) = host_name(host) else {
-        return error(StatusCode::BAD_REQUEST, "the Host header is missing or unreadable");
+        return api::error_response(StatusCode::BAD_REQUEST, "the Host header is missing or unreadable");
     };
     if !is_allowed_host_name(&host_name, &settings) {
-        return error(
+        return api::error_response(
             StatusCode::BAD_REQUEST,
             "host name is not allowed; add it to ALLOWED_HOSTS",
         );
@@ -107,16 +102,16 @@ async fn reject_cross_site_and_oversized_requests(
             .to_str()
             .is_ok_and(|origin| is_own_origin(origin, host, request_scheme(&request, &settings)))
     {
-        return error(StatusCode::FORBIDDEN, "cross-origin requests are not allowed");
+        return api::error_response(StatusCode::FORBIDDEN, "cross-origin requests are not allowed");
     }
     // body を読まない endpoint (pair・disconnect 等) も、上限を超えた要求で操作しないよう、操作の前に読み切る
     let (parts, body) = request.into_parts();
     let body = match Limited::new(body, MAX_BODY_SIZE).collect().await {
         Ok(collected) => collected.to_bytes(),
         Err(failure) if failure.downcast_ref::<LengthLimitError>().is_some() => {
-            return error(StatusCode::PAYLOAD_TOO_LARGE, "the request body is larger than 1 MiB");
+            return api::error_response(StatusCode::PAYLOAD_TOO_LARGE, "the request body is larger than 1 MiB");
         }
-        Err(_) => return error(StatusCode::BAD_REQUEST, "the request body could not be read"),
+        Err(_) => return api::error_response(StatusCode::BAD_REQUEST, "the request body could not be read"),
     };
     next.run(Request::from_parts(parts, Body::from(body))).await
 }
