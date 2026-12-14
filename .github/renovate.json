@@ -18,10 +18,12 @@
       "automerge": true
     },
     {
-      "description": "verify job の Debian の image は CI でだけ使い、更新後の image で verify job が走る。digest の更新は minor / patch と同じ PR にまとまり、自動 merge しないと PR 全体が自動 merge されなくなるので、自動 merge する",
+      "description": "verify job の Debian の image は CI でだけ使い、更新後の image で verify job が走るので、digest の更新も minor / patch の集約 PR に入れて自動 merge する (preset は pin・digest を人手でレビューする PR に分ける)",
       "matchManagers": ["github-actions"],
       "matchDatasources": ["docker"],
       "matchUpdateTypes": ["digest"],
+      "groupName": "all non-major dependencies",
+      "groupSlug": "all-minor-patch",
       "automerge": true
     }
   ]
