@@ -136,6 +136,8 @@ struct World {
     connects_while_stopping: Option<&'static str>,
     /// true なら、次の bluetoothd への問い合わせだけが失敗する
     next_query_fails: bool,
+    /// true なら、次に session を止め終えた後、bluetoothd が問い合わせに答えなくなる
+    bluetoothd_stops_after_stopping: bool,
 }
 
 /// テストが決める Bluetooth の向こう側 (Switch と BlueZ) の状態と、session に届いたもの。
@@ -160,6 +162,7 @@ impl Default for Switches {
             connects_during_query: None,
             connects_while_stopping: None,
             next_query_fails: false,
+            bluetoothd_stops_after_stopping: false,
         })))
     }
 }
@@ -280,6 +283,11 @@ impl Switches {
         if let Some(device) = self.world().devices.get_mut(&self::address(address)) {
             device.connected = connected;
         }
+    }
+
+    /// 次に session を止め終えた後、bluetoothd が動かなくなる ([`Self::set_bluetoothd_available`] の false)。
+    pub fn stop_bluetoothd_after_next_stopping(&self) {
+        self.world().bluetoothd_stops_after_stopping = true;
     }
 
     /// 次の bluetoothd への問い合わせだけが失敗する (bluetoothd が一時的に応答しない)。
@@ -451,7 +459,12 @@ impl Session for FakeSessionHandle {
         if let Some(address) = connecting {
             self.switches.connect(address);
         }
-        self.switches.world().sessions[self.index].stopped = true;
+        let mut world = self.switches.world();
+        world.sessions[self.index].stopped = true;
+        if std::mem::take(&mut world.bluetoothd_stops_after_stopping) {
+            world.bluetoothd_available = false;
+        }
+        drop(world);
         self.state()
     }
 }

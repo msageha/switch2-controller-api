@@ -257,16 +257,22 @@ fn reconnect_without_address_keeps_the_switch_that_paired_when_the_link_key_quer
 }
 
 #[test]
-fn reconnect_without_address_targets_the_switch_that_paired_when_only_the_first_link_key_query_fails() {
+fn reconnect_without_address_asks_again_when_the_same_switch_pairs_while_the_failing_link_key_query_runs() {
     let api = TestApi::new();
     api.switches.set_device(BONDED_SWITCH, BONDED);
-    let client = start_pairing_after_targeting_another_switch(&api);
+    let client = api.start_with(with_target(BONDED_SWITCH));
+    wait_until(|| api.switches.created() == created(&[Some(BONDED_SWITCH)]));
+    assert_eq!(client.post("/api/pair").status, StatusCode::ACCEPTED);
+    // 同じ Switch と再ペアリングすると link key だけが替わりうるので、対象が同じでも問い合わせ直す
     api.switches.fail_next_query();
     api.switches.connect_during_next_query(BONDED_SWITCH);
     let response = client.post("/api/reconnect");
     assert_eq!(response.status, StatusCode::ACCEPTED);
     assert_eq!(response.json()["switch_address"], BONDED_SWITCH);
-    assert_eq!(api.switches.created(), created(&[None, None, Some(BONDED_SWITCH)]));
+    assert_eq!(
+        api.switches.created(),
+        created(&[Some(BONDED_SWITCH), None, Some(BONDED_SWITCH)])
+    );
 }
 
 #[test]
@@ -281,6 +287,20 @@ fn reconnect_without_address_reconnects_soon_to_the_switch_that_pairs_while_pair
     assert_eq!(response.json()["mode"], "reconnect");
     // RETRY_INTERVAL を待たずに (時計を進めずに)、見張りがペアリングした Switch へ接続し直す
     wait_until(|| api.switches.created() == created(&[None, None, Some(BONDED_SWITCH)]));
+}
+
+#[test]
+fn reconnect_without_address_accepts_the_switch_that_pairs_while_pairing_stops_even_if_bluetoothd_then_fails() {
+    let api = TestApi::new();
+    api.switches.set_device(BONDED_SWITCH, BONDED);
+    let client = start_pairing_after_targeting_another_switch(&api);
+    api.switches.connect_while_next_stopping(BONDED_SWITCH);
+    api.switches.stop_bluetoothd_after_next_stopping();
+    // 待ち受けを止めて接続を切った後は、問い合わせ直して失敗で断らない
+    let response = client.post("/api/reconnect");
+    assert_eq!(response.status, StatusCode::ACCEPTED);
+    assert_eq!(response.json()["switch_address"], BONDED_SWITCH);
+    assert_eq!(response.json()["mode"], "reconnect");
 }
 
 #[test]
