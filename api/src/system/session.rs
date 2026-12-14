@@ -171,10 +171,7 @@ impl<'a> Server<'a> {
             bus,
             input: InputQueue::default(),
             connection: 0,
-            target: match target {
-                SessionTarget::AnySwitch => None,
-                SessionTarget::Listen(address) | SessionTarget::Reconnect(address) => Some(address),
-            },
+            target: target.address(),
         })
     }
 

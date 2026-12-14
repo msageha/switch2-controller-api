@@ -375,10 +375,7 @@ impl Bluetooth for Switches {
         }
         world.sessions.push(FakeSession {
             state: Arc::clone(&state),
-            target: match target {
-                SessionTarget::AnySwitch => None,
-                SessionTarget::Listen(address) | SessionTarget::Reconnect(address) => Some(address),
-            },
+            target: target.address(),
             stopped: false,
         });
         let index = world.sessions.len() - 1;

@@ -229,7 +229,8 @@ pub enum SessionPhase {
     Initializing,
     /// Switch からの接続を待ち受けている
     Connecting,
-    /// 待ち受けに接続した Switch と handshake をしている。終えると connected、期限までに終えなければ crashed に移る
+    /// 待ち受けに接続した Switch と handshake をしている。終えると connected、途中で切れると connecting、期限までに終えなければ
+    /// crashed に移る
     Handshaking,
     /// こちらから Switch へ接続している
     Reconnecting,
@@ -275,6 +276,16 @@ pub enum SessionTarget {
     Listen(Address),
     /// 対象の Switch へこちらから接続し、できなければ待ち受ける
     Reconnect(Address),
+}
+
+impl SessionTarget {
+    /// 接続を受ける Switch。ペアリングの待ち受けでは、まだ決まっていない (None)。
+    pub fn address(self) -> Option<Address> {
+        match self {
+            Self::AnySwitch => None,
+            Self::Listen(address) | Self::Reconnect(address) => Some(address),
+        }
+    }
 }
 
 /// session に送る命令。どれも、命令を作ったときの接続の番号を持ち、session は番号の違う命令を捨てる (切断の前に作った

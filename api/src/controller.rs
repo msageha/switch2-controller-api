@@ -628,13 +628,12 @@ impl Controller {
                 self.bluetooth.load_link_key(adapter.index(), address, &key)?;
             }
         }
+        let session = match self.bluetooth.start_session(&adapter, target) {
+            Ok(session) => session,
+            Err(error) => fatal(&format!("cannot start a controller session: {error}")),
+        };
         {
-            // 作らせた session は、state に置くまで状態の読み出しから見えないので、置くまでを 1 回の lock で行う
             let mut state = lock(&self.state);
-            let session = match self.bluetooth.start_session(&adapter, target) {
-                Ok(session) => session,
-                Err(error) => fatal(&format!("cannot start a controller session: {error}")),
-            };
             let index = state.next_index;
             state.session = Some((index, session));
             state.next_index += 1;
