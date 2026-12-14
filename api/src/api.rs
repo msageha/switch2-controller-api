@@ -136,16 +136,16 @@ impl ReconnectRequest {
             body = Status,
             description = "再接続か待ち受けの今の状態。作る途中で controller が止まったときは state が crashed で、error に理由が\
                            ある (RETRY_INTERVAL 秒以内に作り直す)。switch_address を省き、処理の間にペアリングの待ち受けに Switch が\
-                           接続したときは、その Switch を対象にする (今の controller を止めた後に接続したときは、1 秒ほど後\
-                           に自動で作り直す)。状態は応答を作った時点のもの"
+                           接続したときは、その Switch を対象にする (待ち受けを止める間に接続したときは、その接続を切り、1 秒\
+                           ほど後にその Switch へ自動で接続し直す)。状態は応答を作った時点のもの"
         ),
+        (status = 400, body = ErrorResponse, description = "body を JSON として読めない"),
         (
             status = 409,
             body = ErrorResponse,
             description = "switch_address を省いたが再接続の対象が無い。または Switch に接続していて、接続し直す相手の link key が\
                            無い (先に /api/disconnect を送る)"
         ),
-        (status = 400, body = ErrorResponse, description = "body を JSON として読めない"),
         (status = 415, body = ErrorResponse, description = "body があり、Content-Type が JSON (application/json か application/*+json) でない"),
         (status = 422, body = ValidationErrorResponse),
         (
@@ -311,8 +311,8 @@ async fn send_input(
     request_body = PressRequest,
     responses(
         (status = 202, body = QueuedResponse),
-        (status = 409, body = ErrorResponse, description = "Switch に接続していない。または input_epoch が今の値と違う"),
         (status = 400, body = ErrorResponse, description = "body を JSON として読めない"),
+        (status = 409, body = ErrorResponse, description = "Switch に接続していない。または input_epoch が今の値と違う"),
         (status = 415, body = ErrorResponse, description = "body があり、Content-Type が JSON (application/json か application/*+json) でない"),
         (status = 422, body = ValidationErrorResponse),
         (
@@ -341,8 +341,8 @@ pub(crate) async fn press(
     request_body = StickRequest,
     responses(
         (status = 202, body = QueuedResponse),
-        (status = 409, body = ErrorResponse, description = "Switch に接続していない。または input_epoch が今の値と違う"),
         (status = 400, body = ErrorResponse, description = "body を JSON として読めない"),
+        (status = 409, body = ErrorResponse, description = "Switch に接続していない。または input_epoch が今の値と違う"),
         (status = 415, body = ErrorResponse, description = "body があり、Content-Type が JSON (application/json か application/*+json) でない"),
         (status = 422, body = ValidationErrorResponse),
         (
@@ -370,8 +370,8 @@ pub(crate) async fn stick(
     request_body = MacroRequest,
     responses(
         (status = 202, body = QueuedResponse),
-        (status = 409, body = ErrorResponse, description = "Switch に接続していない。または input_epoch が今の値と違う"),
         (status = 400, body = ErrorResponse, description = "body を JSON として読めない"),
+        (status = 409, body = ErrorResponse, description = "Switch に接続していない。または input_epoch が今の値と違う"),
         (status = 415, body = ErrorResponse, description = "body があり、Content-Type が JSON (application/json か application/*+json) でない"),
         (
             status = 422,
@@ -439,13 +439,13 @@ pub(crate) struct ClearResponse {
     request_body(content = Option<ClearRequest>),
     responses(
         (status = 202, body = ClearResponse),
+        (status = 400, body = ErrorResponse, description = "body を JSON として読めない"),
         (
             status = 409,
             body = ErrorResponse,
             description = "input_epoch が今の値と違う (読んだ後に止められたか、接続が替わった。接続していないときを含む)。\
                            止めずに断る"
         ),
-        (status = 400, body = ErrorResponse, description = "body を JSON として読めない"),
         (status = 415, body = ErrorResponse, description = "body があり、Content-Type が JSON (application/json か application/*+json) でない"),
         (status = 422, body = ValidationErrorResponse),
     )
@@ -522,7 +522,7 @@ fn parse_object(headers: &HeaderMap, body: &Bytes, required: bool) -> Result<Opt
     if !content_type.is_some_and(is_json) {
         return Err(error_response(
             StatusCode::UNSUPPORTED_MEDIA_TYPE,
-            "the request body must be JSON (Content-Type: application/json)".to_owned(),
+            "the request body must be JSON (Content-Type: application/json)",
         ));
     }
     let value: Value = serde_json::from_slice(body).map_err(|error| {
@@ -773,8 +773,8 @@ impl From<RequestError> for Response {
     }
 }
 
-fn error_response(status: StatusCode, detail: String) -> Response {
-    (status, Json(ErrorResponse { detail })).into_response()
+pub(crate) fn error_response(status: StatusCode, detail: impl Into<String>) -> Response {
+    (status, Json(ErrorResponse { detail: detail.into() })).into_response()
 }
 
 /// 要求を受け付けられない理由を、HTTP の応答にする。

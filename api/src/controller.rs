@@ -855,14 +855,14 @@ impl Controller {
             let Some(target) = target else {
                 return Ok(());
             };
-            match target {
-                SessionTarget::AnySwitch => info!("waiting for a Switch to pair"),
-                SessionTarget::Reconnect(address) => info!("reconnecting to {address}"),
-                SessionTarget::Listen(address) => info!("waiting for {address} to reconnect"),
-            }
             state.attaching = true;
             (state.session.take(), target)
         };
+        match target {
+            SessionTarget::AnySwitch => info!("waiting for a Switch to pair"),
+            SessionTarget::Reconnect(address) => info!("reconnecting to {address}"),
+            SessionTarget::Listen(address) => info!("waiting for {address} to reconnect"),
+        }
         self.stop_session(previous);
         self.attach(target)
     }

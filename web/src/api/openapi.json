@@ -359,7 +359,7 @@
         },
         "responses": {
           "202": {
-            "description": "再接続か待ち受けの今の状態。作る途中で controller が止まったときは state が crashed で、error に理由がある (RETRY_INTERVAL 秒以内に作り直す)。switch_address を省き、処理の間にペアリングの待ち受けに Switch が接続したときは、その Switch を対象にする (今の controller を止めた後に接続したときは、1 秒ほど後に自動で作り直す)。状態は応答を作った時点のもの",
+            "description": "再接続か待ち受けの今の状態。作る途中で controller が止まったときは state が crashed で、error に理由がある (RETRY_INTERVAL 秒以内に作り直す)。switch_address を省き、処理の間にペアリングの待ち受けに Switch が接続したときは、その Switch を対象にする (待ち受けを止める間に接続したときは、その接続を切り、1 秒ほど後にその Switch へ自動で接続し直す)。状態は応答を作った時点のもの",
             "content": {
               "application/json": {
                 "schema": {
