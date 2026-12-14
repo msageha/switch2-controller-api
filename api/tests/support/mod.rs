@@ -132,8 +132,10 @@ struct World {
     next_start: Option<Start>,
     /// 次に bluetoothd へ問い合わせている間に、今の session へ接続する Switch
     connects_during_query: Option<&'static str>,
-    /// 次に session を止めている間に、その session へ接続する Switch
+    /// 次に session を止めている間に、今の session へ接続する Switch
     connects_while_stopping: Option<&'static str>,
+    /// true なら、次の bluetoothd への問い合わせだけが失敗する
+    next_query_fails: bool,
 }
 
 /// テストが決める Bluetooth の向こう側 (Switch と BlueZ) の状態と、session に届いたもの。
@@ -157,6 +159,7 @@ impl Default for Switches {
             next_start: None,
             connects_during_query: None,
             connects_while_stopping: None,
+            next_query_fails: false,
         })))
     }
 }
@@ -247,7 +250,8 @@ impl Switches {
         self.world().connects_during_query = Some(address);
     }
 
-    /// 次に session を止め終えるまでに、`address` の Switch がその session へ接続する ([`Self::connect`])。
+    /// 次に session を止め終えるまでに、`address` の Switch が今の session (止める session が最後に作った session のとき
+    /// は、止める session) へ接続する ([`Self::connect`])。
     pub fn connect_while_next_stopping(&self, address: &'static str) {
         self.world().connects_while_stopping = Some(address);
     }
@@ -278,6 +282,11 @@ impl Switches {
         }
     }
 
+    /// 次の bluetoothd への問い合わせだけが失敗する (bluetoothd が一時的に応答しない)。
+    pub fn fail_next_query(&self) {
+        self.world().next_query_fails = true;
+    }
+
     pub fn set_bluetoothd_available(&self, available: bool) {
         self.world().bluetoothd_available = available;
     }
@@ -300,8 +309,9 @@ impl Bluetooth for Switches {
         let (available, hangs, connecting) = {
             let mut world = self.world();
             world.queries += 1;
+            let fails = std::mem::take(&mut world.next_query_fails);
             (
-                world.bluetoothd_available,
+                world.bluetoothd_available && !fails,
                 world.bluetoothd_hangs,
                 world.connects_during_query.take(),
             )

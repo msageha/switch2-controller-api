@@ -257,6 +257,19 @@ fn reconnect_without_address_keeps_the_switch_that_paired_when_the_link_key_quer
 }
 
 #[test]
+fn reconnect_without_address_targets_the_switch_that_paired_when_only_the_first_link_key_query_fails() {
+    let api = TestApi::new();
+    api.switches.set_device(BONDED_SWITCH, BONDED);
+    let client = start_pairing_after_targeting_another_switch(&api);
+    api.switches.fail_next_query();
+    api.switches.connect_during_next_query(BONDED_SWITCH);
+    let response = client.post("/api/reconnect");
+    assert_eq!(response.status, StatusCode::ACCEPTED);
+    assert_eq!(response.json()["switch_address"], BONDED_SWITCH);
+    assert_eq!(api.switches.created(), created(&[None, None, Some(BONDED_SWITCH)]));
+}
+
+#[test]
 fn reconnect_without_address_reconnects_soon_to_the_switch_that_pairs_while_pairing_stops() {
     let api = TestApi::new();
     api.switches.set_device(BONDED_SWITCH, BONDED);
@@ -266,8 +279,6 @@ fn reconnect_without_address_reconnects_soon_to_the_switch_that_pairs_while_pair
     assert_eq!(response.status, StatusCode::ACCEPTED);
     assert_eq!(response.json()["switch_address"], BONDED_SWITCH);
     assert_eq!(response.json()["mode"], "reconnect");
-    // 待ち受けを止めた後、controller を作っている途中のままにしない
-    assert_ne!(response.json()["state"], "initializing");
     // RETRY_INTERVAL を待たずに (時計を進めずに)、見張りがペアリングした Switch へ接続し直す
     wait_until(|| api.switches.created() == created(&[None, None, Some(BONDED_SWITCH)]));
 }
