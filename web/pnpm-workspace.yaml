@@ -4,6 +4,9 @@ minimumReleaseAge: 10080
 # 公開元の証明 (trusted publishing・provenance) が前のバージョンより弱くなったバージョンは入れない。乗っ取られたパッケージの公開でよく起きる。
 trustPolicy: no-downgrade
 
+# pnpm は既定では、registry が公開日時を返さない版を、公開から 7 日の制限と trustPolicy の検査を省いて入れる。
+minimumReleaseAgeIgnoreMissingTime: false
+
 # pnpm は既定では、package.json の engines.node に合わない Node でも install を止めない。
 engineStrict: true
 
