@@ -132,7 +132,7 @@ struct World {
     next_start: Option<Start>,
     /// 次に bluetoothd へ問い合わせている間に、今の session へ接続する Switch
     connects_during_query: Option<&'static str>,
-    /// 次に session を止めている間に、今の session へ接続する Switch
+    /// 次に session を止めている間に、止める session へ接続する Switch
     connects_while_stopping: Option<&'static str>,
     /// true なら、次の bluetoothd への問い合わせだけが失敗する
     next_query_fails: bool,
@@ -190,15 +190,21 @@ impl Switches {
     /// 今の session に `address` の Switch が接続し、player 1 を割り当てる。session の対象と別の Switch は、実際の session
     /// と同じく handshake の前に切られ、session の状態は変わらない。
     pub fn connect(&self, address: &str) {
+        let index = self
+            .world()
+            .sessions
+            .iter()
+            .rposition(|session| !session.stopped)
+            .expect("a controller exists");
+        self.connect_session(index, address);
+    }
+
+    /// `index` 番目に作った session に `address` の Switch が接続する ([`Self::connect`])。
+    fn connect_session(&self, index: usize, address: &str) {
         let address = self::address(address);
         let state = {
             let mut world = self.world();
-            let session = world
-                .sessions
-                .iter_mut()
-                .rev()
-                .find(|session| !session.stopped)
-                .expect("a controller exists");
+            let session = &mut world.sessions[index];
             if *session.target.get_or_insert(address) != address {
                 return;
             }
@@ -253,8 +259,7 @@ impl Switches {
         self.world().connects_during_query = Some(address);
     }
 
-    /// 次に session を止め終えるまでに、`address` の Switch が今の session (止める session が最後に作った session のとき
-    /// は、止める session) へ接続する ([`Self::connect`])。
+    /// 次に session を止め終えるまでに、`address` の Switch が止める session へ接続する ([`Self::connect`])。
     pub fn connect_while_next_stopping(&self, address: &'static str) {
         self.world().connects_while_stopping = Some(address);
     }
@@ -457,7 +462,7 @@ impl Session for FakeSessionHandle {
     fn stop(self: Box<Self>) -> SessionState {
         let connecting = self.switches.world().connects_while_stopping.take();
         if let Some(address) = connecting {
-            self.switches.connect(address);
+            self.switches.connect_session(self.index, address);
         }
         let mut world = self.switches.world();
         world.sessions[self.index].stopped = true;
