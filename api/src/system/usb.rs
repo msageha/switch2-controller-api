@@ -51,14 +51,21 @@ fn device_node(adapter_index: u16) -> Result<PathBuf, AdapterUnavailableError> {
     let interface = Path::new("/sys/class/bluetooth")
         .join(format!("hci{adapter_index}"))
         .join("device");
-    let interface = fs::canonicalize(&interface)
-        .map_err(|error| AdapterUnavailableError(format!("cannot find the device of hci{adapter_index}: {error}")))?;
+    let interface = fs::canonicalize(&interface).map_err(|error| {
+        AdapterUnavailableError(format!(
+            "cannot reset the Bluetooth adapter hci{adapter_index}: cannot find its device: {error}"
+        ))
+    })?;
     let device = interface.parent().unwrap_or(&interface);
     let read_number = |name: &str| {
         fs::read_to_string(device.join(name))
             .ok()
             .and_then(|text| text.trim().parse::<u16>().ok())
-            .ok_or_else(|| AdapterUnavailableError(format!("hci{adapter_index} is not a USB adapter")))
+            .ok_or_else(|| {
+                AdapterUnavailableError(format!(
+                    "cannot reset the Bluetooth adapter hci{adapter_index}: it is not a USB adapter"
+                ))
+            })
     };
     let bus = read_number("busnum")?;
     let number = read_number("devnum")?;

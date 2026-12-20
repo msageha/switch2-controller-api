@@ -813,7 +813,8 @@ impl Controller {
     /// 再接続の対象と [`State::adapter_reset_delay`] つながっていなければ、controller を外してアダプタをリセットする。
     /// リセットしたら true (作り直しは、アダプタが現れ直すのを待ってから次の周期以降に行う)。見張りが `snapshot` を見た後に
     /// session の状態が変わった (Switch が接続した等) ときと、待ち受けに接続した Switch と handshake をしている間は、
-    /// 始まった接続を切らないよう、次の周期に延ばす。リセットできないアダプタ (USB でない、device node に書き込めない) では、
+    /// 始まった接続を切らないよう、次の周期に延ばす。試行に失敗して待ち受けに移った直後も
+    /// ([`State::just_started_listening`]) 延ばす。リセットできないアダプタ (USB でない、device node に書き込めない) では、
     /// controller を外さずに、理由を error に残して次のリセットの時刻まで待つ。
     fn reset_unresponsive_adapter(&self, snapshot: Option<&Snapshot>, now: Duration) -> bool {
         let adapter = {
@@ -829,6 +830,7 @@ impl Controller {
             };
             if now.saturating_sub(since) < state.adapter_reset_delay
                 || snapshot.is_some_and(|snapshot| snapshot.state.phase == SessionPhase::Handshaking)
+                || state.just_started_listening(now)
             {
                 return false;
             }
@@ -845,7 +847,7 @@ impl Controller {
             state.adapter_reset_delay = next_delay;
             if let Err(error) = reset_check {
                 warn!(
-                    "the Switch has not connected, and {error} (trying again in {} minutes)",
+                    "the Switch has not connected; {error} (checking again in {} minutes)",
                     next_delay.as_secs() / 60
                 );
                 state.error = Some(error.to_string());
@@ -892,10 +894,9 @@ impl Controller {
             if state.mode == ConnectionMode::Pairing {
                 None
             } else {
-                // 試行に失敗して待ち受けに移ったばかりなら、本体からの接続を受けられるよう、作り直す間隔の下限が過ぎるまで
-                // 作り直さない。試行に時間がかかると、作ったときから数えた次の試行の時刻を、待ち受けに移る前に過ぎている
-                let just_started_listening = connection_state == ConnectionState::Connecting
-                    && now.saturating_sub(state.observed_since) < MIN_RETRY_INTERVAL;
+                // 次の試行の時刻を過ぎていても、待ち受けに移った直後は作り直さない。試行に時間がかかると、作ったときから数えた
+                // その時刻を、待ち受けに移る前に過ぎている
+                let just_started_listening = state.just_started_listening(now);
                 let still_reconnecting = connection_state == ConnectionState::Reconnecting
                     && now.saturating_sub(state.observed_since) < RECONNECTING_TIMEOUT;
                 let Some(target) = state.switch_address else {
@@ -1006,6 +1007,12 @@ impl State {
         self.reconnect_retry_interval = MIN_RETRY_INTERVAL;
         self.unreachable_since = None;
         self.adapter_reset_delay = ADAPTER_RESET_DELAY;
+    }
+
+    /// 見張りが待ち受け (connecting) を見始めてから、作り直す間隔の下限がたっていない。試行に失敗して待ち受けに移った直後は、
+    /// 本体からの接続を受けられるよう、作り直しもアダプタのリセットもしない。
+    fn just_started_listening(&self, now: Duration) -> bool {
+        self.observed.1 == ConnectionState::Connecting && now.saturating_sub(self.observed_since) < MIN_RETRY_INTERVAL
     }
 
     /// 接続している `snapshot` の input_epoch。接続が替わったとき (同じ Switch への再接続と API の起動し直しを含む) と、

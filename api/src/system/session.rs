@@ -186,7 +186,7 @@ impl<'a> Server<'a> {
                 let Err(failure) = self
                     .reconnect(address)
                     .and_then(|connection| self.send_reports(&connection));
-                let connected = self
+                let player_assigned = self
                     .shared
                     .state
                     .lock()
@@ -194,7 +194,7 @@ impl<'a> Server<'a> {
                     .player
                     .is_some();
                 let failure = match failure {
-                    Failure::Connection(error) if !connected => {
+                    Failure::Connection(error) if !player_assigned => {
                         warn!("cannot reconnect to {address}: {error}; waiting for it to connect");
                         // 待ち受けは再接続の対象だけを受ける
                         let (connection, _) = self.connect()?;
