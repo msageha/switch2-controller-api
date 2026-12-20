@@ -183,15 +183,10 @@ impl<'a> Server<'a> {
             SessionTarget::Reconnect(address) => {
                 // こちらからの接続は、Switch が決めた player 番号を API に見せる (API が connected にする) までは試行の途中。
                 // それまでに切られたとき (接続の直後に切る等) も試行の失敗として、待ち受けに移り、本体からの接続を待つ
-                let mut channel_connected = false;
-                let attempt = self.reconnect(address, &mut channel_connected);
-                // 接続できたか、Switch が接続を断った (Switch が応答した) なら、Switch は起きている。応答しない (スリープ等) と、
-                // 接続は時間切れになる
-                let answered = channel_connected
-                    || matches!(&attempt, Err(Failure::Connection(error))
-                        if matches!(error.raw_os_error(), Some(libc::ECONNRESET | libc::ECONNREFUSED)));
-                let Err(failure) = attempt.and_then(|connection| self.send_reports(&connection));
-                let connected = self
+                let Err(failure) = self
+                    .reconnect(address)
+                    .and_then(|connection| self.send_reports(&connection));
+                let player_assigned = self
                     .shared
                     .state
                     .lock()
@@ -199,9 +194,8 @@ impl<'a> Server<'a> {
                     .player
                     .is_some();
                 let failure = match failure {
-                    Failure::Connection(error) if !connected => {
+                    Failure::Connection(error) if !player_assigned => {
                         warn!("cannot reconnect to {address}: {error}; waiting for it to connect");
-                        self.shared.update(|state| state.reconnect_answered = answered);
                         // 待ち受けは再接続の対象だけを受ける
                         let (connection, _) = self.connect()?;
                         // 待ち受けに接続し直した Switch は、L と R を押すまで入力を受け付けない
@@ -355,8 +349,7 @@ impl<'a> Server<'a> {
     }
 
     /// こちらから `address` の Switch へ接続する。handshake は待たない (Switch は前の接続の設定のまま report を受ける)。
-    /// HID の channel が 1 本でもつながったら `channel_connected` を立てる (その後に失敗しても、Switch は応答している)。
-    fn reconnect(&mut self, address: Address, channel_connected: &mut bool) -> Result<HidConnection, Failure> {
+    fn reconnect(&mut self, address: Address) -> Result<HidConnection, Failure> {
         self.shared.update(|state| state.phase = SessionPhase::Reconnecting);
         let control = L2capSocket::new()?;
         let interrupt = L2capSocket::new()?;
@@ -364,7 +357,6 @@ impl<'a> Server<'a> {
             socket.bind(Some(self.adapter.address), 0)?;
         }
         control.connect(address, CONTROL_PSM, self.stop())?;
-        *channel_connected = true;
         interrupt.connect(address, INTERRUPT_PSM, self.stop())?;
         interrupt.minimize_send_buffer()?;
         // Switch の応答を促すため、空の入力の report を送る
