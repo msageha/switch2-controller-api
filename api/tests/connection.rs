@@ -427,11 +427,10 @@ fn reconnect_interval_starts_again_from_10_seconds_once_the_switch_connects() {
     reconnecting.assert_next_attempt_after(10);
     api.switches.connect(BONDED_SWITCH);
     wait_for_one_check(&api.systemd);
-    // 接続が切れた後の最初の試行。その時刻は README が定めていないので確かめない
+    // 接続した後に切れると、次の試行の時刻 (20 秒後) を待たずに、接続してから 10 秒で作り直す
     api.switches.lose_connection();
     wait_for_one_check(&api.systemd);
-    api.switches.advance(RETRY_INTERVAL);
-    reconnecting.wait_for_attempt(3);
+    reconnecting.assert_next_attempt_after(10);
     for seconds in [10, 20] {
         reconnecting.listen();
         reconnecting.assert_next_attempt_after(seconds);

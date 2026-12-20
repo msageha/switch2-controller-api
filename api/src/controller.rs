@@ -776,6 +776,15 @@ impl Controller {
             // 作り直した controller は、前の controller と同じ状態でも、作り直した後から時間を数える
             let changed = (index, connection_state) != state.observed;
             if changed {
+                // 次の試行の時刻は controller を作ったときに決めるので、接続した後に切れたときは、その時刻を待たずに作り直す。
+                // 接続と切断を繰り返しても作り直しが続かないよう、間隔の下限は接続した時刻から守る。Switch が player 番号を
+                // 決める前に切ったとき (こちらからの接続を直後に切る等) は connected を見ないので、試行の失敗として間隔を守る
+                if state.observed == (index, ConnectionState::Connected)
+                    && connection_state == ConnectionState::Disconnected
+                {
+                    let earliest = state.observed_since.saturating_add(MIN_RETRY_INTERVAL);
+                    state.next_retry = state.next_retry.min(earliest);
+                }
                 state.observed = (index, connection_state);
                 state.observed_since = now;
             }
