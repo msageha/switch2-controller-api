@@ -22,11 +22,7 @@ pub fn reset_adapter(adapter_index: u16) -> Result<(), AdapterUnavailableError> 
     let (device, node) = open_device(adapter_index)?;
     // SAFETY: USBDEVFS_RESET は引数を取らず、開いた device node の fd に対して呼ぶ
     if unsafe { libc::ioctl(device.as_raw_fd(), USBDEVFS_RESET) } < 0 {
-        return Err(AdapterUnavailableError(format!(
-            "cannot reset the Bluetooth adapter at {}: {}",
-            node.display(),
-            std::io::Error::last_os_error()
-        )));
+        return Err(reset_error(&node, &std::io::Error::last_os_error()));
     }
     Ok(())
 }
@@ -35,13 +31,18 @@ pub fn reset_adapter(adapter_index: u16) -> Result<(), AdapterUnavailableError> 
 /// udev rule が service の group に許す。
 fn open_device(adapter_index: u16) -> Result<(File, PathBuf), AdapterUnavailableError> {
     let node = device_node(adapter_index)?;
-    let device = OpenOptions::new().write(true).open(&node).map_err(|error| {
-        AdapterUnavailableError(format!(
-            "cannot reset the Bluetooth adapter at {}: {error}",
-            node.display()
-        ))
-    })?;
+    let device = OpenOptions::new()
+        .write(true)
+        .open(&node)
+        .map_err(|error| reset_error(&node, &error))?;
     Ok((device, node))
+}
+
+fn reset_error(node: &Path, error: &std::io::Error) -> AdapterUnavailableError {
+    AdapterUnavailableError(format!(
+        "cannot reset the Bluetooth adapter at {}: {error}",
+        node.display()
+    ))
 }
 
 /// hciN の USB の機器の device node。hciN の device は USB の interface なので、その親の機器の bus と device の番号から

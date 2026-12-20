@@ -236,7 +236,7 @@ pub enum SessionPhase {
     Reconnecting,
     /// Switch と接続している
     Connected,
-    /// Switch との接続が切れて session が終わった (Switch のスリープ等)
+    /// Switch が player 番号を決めた接続が切れて、session が終わった (Switch のスリープ等)
     Disconnected,
     /// session が失敗で終わった。理由を持つ
     Crashed(String),
@@ -273,7 +273,8 @@ pub enum SessionTarget {
     AnySwitch,
     /// 対象の Switch からの接続を待ち受ける
     Listen(Address),
-    /// 対象の Switch へこちらから接続し、できなければ待ち受ける
+    /// 対象の Switch へこちらから接続し、できなければ待ち受ける。Switch が player 番号を決める前に接続を切ったときも、
+    /// できなかったものとして待ち受ける
     Reconnect(Address),
 }
 

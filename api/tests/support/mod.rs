@@ -216,7 +216,7 @@ impl Switches {
         state.player = Some(1);
     }
 
-    /// 今の session と Switch の接続が切れる。session は切断を検知すると終わる。
+    /// 今の session と Switch の、player 番号が決まった接続が切れる。session は切断を検知すると終わる。
     pub fn lose_connection(&self) {
         self.update_session(|state| state.phase = SessionPhase::Disconnected);
     }
