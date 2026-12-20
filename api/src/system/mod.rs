@@ -66,6 +66,10 @@ impl Bluetooth for SystemBluetooth {
         Ok(Box::new(mgmt::ManagementEvents::open()?))
     }
 
+    fn check_adapter_reset(&self, adapter: &Adapter) -> Result<(), AdapterUnavailableError> {
+        usb::check_adapter_reset(adapter.index())
+    }
+
     fn reset_adapter(&self, adapter: &Adapter) -> Result<(), AdapterUnavailableError> {
         usb::reset_adapter(adapter.index())
     }

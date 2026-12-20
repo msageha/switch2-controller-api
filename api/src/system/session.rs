@@ -1,5 +1,6 @@
 //! Switch と HID で話す controller の session: アダプタを Pro Controller として設定し、Switch と接続して、入力の report を
-//! 送る。切断を検知すると session を終える (再接続は、前の接続の後始末と link key の復元を行う controller が作り直して行う)。
+//! 送る。Switch が player 番号を決めた後に切断を検知すると session を終える (再接続は、前の接続の後始末と link key の復元を行う
+//! controller が作り直して行う)。
 
 use std::collections::HashMap;
 use std::convert::Infallible;
@@ -178,28 +179,42 @@ impl<'a> Server<'a> {
 
     fn run(mut self, target: SessionTarget) -> Result<(), Failure> {
         self.setup()?;
-        let (connection, peer) = match target {
-            SessionTarget::Reconnect(address) => match self.reconnect(address) {
-                Ok(connection) => (connection, address),
-                Err(Failure::Connection(error)) => {
-                    warn!("cannot reconnect to {address}: {error}; waiting for it to connect");
-                    let connection = self.connect()?;
-                    // 待ち受けに接続し直した Switch は、L と R を押すまで入力を受け付けない
-                    self.input.press_l_and_r();
-                    connection
-                }
-                Err(failure) => return Err(failure),
-            },
-            SessionTarget::Listen(_) | SessionTarget::AnySwitch => self.connect()?,
+        let (failure, peer) = match target {
+            SessionTarget::Reconnect(address) => {
+                // こちらからの接続は、Switch が決めた player 番号を API に見せる (API が connected にする) までは試行の途中。
+                // それまでに切られたとき (接続の直後に切る等) も試行の失敗として、待ち受けに移り、本体からの接続を待つ
+                let Err(failure) = self
+                    .reconnect(address)
+                    .and_then(|connection| self.send_reports(&connection));
+                let player_assigned = self
+                    .shared
+                    .state
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .player
+                    .is_some();
+                let failure = match failure {
+                    Failure::Connection(error) if !player_assigned => {
+                        warn!("cannot reconnect to {address}: {error}; waiting for it to connect");
+                        // 待ち受けは再接続の対象だけを受ける
+                        let (connection, _) = self.connect()?;
+                        // 待ち受けに接続し直した Switch は、L と R を押すまで入力を受け付けない
+                        self.input.press_l_and_r();
+                        let Err(failure) = self.send_reports(&connection);
+                        failure
+                    }
+                    failure => failure,
+                };
+                (failure, address)
+            }
+            SessionTarget::Listen(_) | SessionTarget::AnySwitch => {
+                let (connection, peer) = self.connect()?;
+                let Err(failure) = self.send_reports(&connection);
+                (failure, peer)
+            }
         };
-        let player = self.protocol.player;
-        self.shared.update(|state| {
-            state.phase = SessionPhase::Connected;
-            state.player = player;
-        });
-        let Err(failure) = self.send_reports(&connection);
-        // Switch がスリープや切断で接続を切った。前の接続の後始末と link key の復元が要るので、session の中では接続し直さず、
-        // controller に作り直させる
+        // 接続した後に、Switch がスリープや切断で接続を切った。前の接続の後始末と link key の復元が要るので、session の中では
+        // 接続し直さず、controller に作り直させる
         let Failure::Connection(error) = failure else {
             return Err(failure);
         };
@@ -411,8 +426,14 @@ impl<'a> Server<'a> {
         Ok(())
     }
 
-    /// `connection` で、周期ごとに Switch の report に応え、入力の report を送る。接続が切れるまで続ける。
+    /// Switch と接続したことを API に知らせ、`connection` で、周期ごとに Switch の report に応え、入力の report を送る。
+    /// 接続が切れるまで続ける。
     fn send_reports(&mut self, connection: &HidConnection) -> Result<Infallible, Failure> {
+        let player = self.protocol.player;
+        self.shared.update(|state| {
+            state.phase = SessionPhase::Connected;
+            state.player = player;
+        });
         let mut clock = LoopClock::default();
         // 何も押していないときは、report が変わったときと、接続を保つために 1 秒ごとにだけ送る (「持ちかた/順番を変える」の
         // 画面で送り続けると、Switch の処理が追いつかない)

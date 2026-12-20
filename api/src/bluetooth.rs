@@ -236,7 +236,7 @@ pub enum SessionPhase {
     Reconnecting,
     /// Switch と接続している
     Connected,
-    /// Switch との接続が切れて session が終わった (Switch のスリープ等)
+    /// Switch が player 番号を決めた接続が切れて、session が終わった (Switch のスリープ等)
     Disconnected,
     /// session が失敗で終わった。理由を持つ
     Crashed(String),
@@ -273,7 +273,8 @@ pub enum SessionTarget {
     AnySwitch,
     /// 対象の Switch からの接続を待ち受ける
     Listen(Address),
-    /// 対象の Switch へこちらから接続し、できなければ待ち受ける
+    /// 対象の Switch へこちらから接続し、できなければ待ち受ける。Switch が player 番号を決める前に接続を切ったときも、
+    /// できなかったものとして待ち受ける
     Reconnect(Address),
 }
 
@@ -354,6 +355,13 @@ pub trait Bluetooth: Send + Sync {
     ///
     /// 受け取るのに要る権限 (CAP_NET_ADMIN) が無いか、kernel の socket を開けない。
     fn link_key_events(&self) -> io::Result<Box<dyn LinkKeyEvents>>;
+
+    /// `adapter` を [`Bluetooth::reset_adapter`] でリセットできるかを、リセットせずに確かめる。
+    ///
+    /// # Errors
+    ///
+    /// アダプタが USB の機器でないか、リセットする権限が無い (USB の device node に書き込めない)。
+    fn check_adapter_reset(&self, adapter: &Adapter) -> Result<(), AdapterUnavailableError>;
 
     /// `adapter` を USB でリセットし、アダプタに firmware を読み込み直させる。アダプタは一度消えてから現れ直し、kernel の
     /// 番号 (hciN) と BlueZ の path は変わりうる。
