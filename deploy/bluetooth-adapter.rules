@@ -1,4 +1,4 @@
-# Bluetooth の USB アダプタ (device class 0xE0) の udev rule (/etc/udev/rules.d/90-switch2-controller-api.rules)。
+# Bluetooth の USB アダプタ (device class 0xE0、subclass 0x01、protocol 0x01) の udev rule (/etc/udev/rules.d/90-switch2-controller-api.rules)。
 # API が firmware の止まったアダプタを USB でリセットできるよう、device node への書き込みを service の group に許す。
 # USB の autosuspend でアダプタの電源が切れ、Switch との接続が不安定にならないよう、autosuspend を止める。
-SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{bDeviceClass}=="e0", GROUP="switch2-controller", MODE="0660", ATTR{power/control}="on"
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{bDeviceClass}=="e0", ATTR{bDeviceSubClass}=="01", ATTR{bDeviceProtocol}=="01", GROUP="switch2-controller", MODE="0664", ATTR{power/control}="on"

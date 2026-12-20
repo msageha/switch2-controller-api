@@ -121,9 +121,16 @@ export function connectionHint(status: Status): string | null {
     case "crashed":
       return "コントローラーが止まりました。自動で立て直します。直らないときは、接続の設定で「つなぎ直す」を押してください。";
     case "disconnected":
+      if (status.mode === "pairing") {
+        return "ペアリングの待ち受けを準備できていません。自動でやり直します。";
+      }
+      // 再接続の対象が無いと、「つなぎ直す」は断られ、API も自動ではつながない
+      if (status.switch_address === null) {
+        return "Switch とつながっていません。接続の設定で「新しい Switch とつなぐ」を押してください。";
+      }
       return status.mode === "stopped"
         ? "接続を止めています。接続の設定で「つなぎ直す」を押してください。"
-        : "Switch とつながっていません。接続の設定で「つなぎ直す」か「新しい Switch とつなぐ」を押してください。";
+        : "Switch とつながっていません。自動でつなぎ直します。Switch がスリープしていたら、本体の電源ボタンで起こしてください。";
     default:
       return null;
   }

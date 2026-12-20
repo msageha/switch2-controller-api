@@ -1,6 +1,7 @@
 //! Pro Controller の HID の report: Switch の subcommand への応答と、入力の report。
 //!
-//! 応答の値は、Pro Controller の report を Switch に受け付けさせてきた nuxbt の実装に合わせる。
+//! 応答の値は、Pro Controller の report を Switch に受け付けさせてきた nuxbt の実装に合わせる。違う値にした箇所は、その
+//! 箇所に理由を書く。
 
 use std::time::Instant;
 

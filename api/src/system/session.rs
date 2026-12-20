@@ -155,7 +155,7 @@ struct Server<'a> {
     bus: Bus,
     protocol: Protocol,
     input: InputQueue,
-    /// 接続を受ける Switch。ペアリングの待ち受けでは、最初に接続した Switch に決まる
+    /// 待ち受けで接続を受ける Switch。None (ペアリングの待ち受け) なら、どの Switch も受ける
     target: Option<Address>,
 }
 
@@ -192,7 +192,6 @@ impl<'a> Server<'a> {
             },
             SessionTarget::Listen(_) | SessionTarget::AnySwitch => self.connect()?,
         };
-        self.target.get_or_insert(peer);
         let player = self.protocol.player;
         self.shared.update(|state| {
             state.phase = SessionPhase::Connected;
@@ -201,10 +200,12 @@ impl<'a> Server<'a> {
         let Err(failure) = self.send_reports(&connection);
         // Switch がスリープや切断で接続を切った。前の接続の後始末と link key の復元が要るので、session の中では接続し直さず、
         // controller に作り直させる
-        Err(match failure {
-            Failure::Connection(error) => Failure::Fatal(format!("lost the connection to the Switch: {error}")),
-            failure => failure,
-        })
+        let Failure::Connection(error) = failure else {
+            return Err(failure);
+        };
+        info!("lost the connection to {peer}: {error}");
+        self.shared.update(|state| state.phase = SessionPhase::Disconnected);
+        Ok(())
     }
 
     /// アダプタを Pro Controller として見つけられ、ペアリングできるようにする。
@@ -378,14 +379,14 @@ impl<'a> Server<'a> {
                 (self.protocol.take_report(), reply_length)
             };
             match interrupt.send(&report) {
-                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                    unsent = Some((report, reply_length));
-                    continue;
+                // 送る余地が空くまで、次の周期を待つ
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => unsent = Some((report, reply_length)),
+                result => {
+                    result?;
+                    if reply_length > 45 && self.protocol.vibration_enabled && self.protocol.player.is_some() {
+                        return Ok(());
+                    }
                 }
-                result => result?,
-            }
-            if reply_length > 45 && self.protocol.vibration_enabled && self.protocol.player.is_some() {
-                return Ok(());
             }
             // Switch は handshake の間は応答が遅く、15 Hz で応えるとよく進む
             self.sleep(if received_first_message {
@@ -435,7 +436,8 @@ impl<'a> Server<'a> {
             }
             let report = self.protocol.take_report();
             let unchanged = cached_report.is_some_and(|cached| cached[..] == report[3..]);
-            if self.input.is_active() || !unchanged || tick >= CYCLES_PER_SECOND {
+            // subcommand の応答は、前と同じ内容でも Switch が待っているので送る
+            if self.input.is_active() || !unchanged || is_subcommand_reply(&report) || tick >= CYCLES_PER_SECOND {
                 match connection.interrupt.send(&report) {
                     Ok(()) => {
                         cached_report = Some(report[3..].try_into().expect("the report has a body"));

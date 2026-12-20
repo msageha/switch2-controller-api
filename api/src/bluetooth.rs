@@ -236,7 +236,9 @@ pub enum SessionPhase {
     Reconnecting,
     /// Switch と接続している
     Connected,
-    /// session が終わった (Switch との接続が切れた場合を含む)。理由を持つ
+    /// Switch との接続が切れて session が終わった (Switch のスリープ等)
+    Disconnected,
+    /// session が失敗で終わった。理由を持つ
     Crashed(String),
 }
 

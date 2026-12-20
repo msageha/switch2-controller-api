@@ -32,7 +32,8 @@ impl InputQueue {
 
     /// 実行中と待ち行列の入力を捨て、離した状態で待つ macro を `id` で積む。
     ///
-    /// 待ち受けに戻って接続し直したときに押す L+R は、Switch が入力を受け付けるのに要るので捨てない。
+    /// こちらからの再接続に失敗して待ち受けに移り、本体が接続してきたときに押す L+R は、Switch が入力を受け付けるのに要る
+    /// ので捨てない。
     pub fn clear(&mut self, id: String) {
         let reconnect_input = if self.current.is_none() { self.step.take() } else { None };
         self.waiting.clear();
@@ -42,7 +43,8 @@ impl InputQueue {
         self.push(id, Macro::release());
     }
 
-    /// 待ち受けに戻って接続し直した Switch は、L と R を押すまで入力を受け付けないので、最初の周期で押す。
+    /// こちらからの再接続に失敗して待ち受けに移り、本体が接続してきたときは、L と R を押すまで Switch が入力を受け付けない
+    /// ので、最初の周期で押す。
     pub fn press_l_and_r(&mut self) {
         let inputs = Inputs::from_iter([Input::Button(Button::L), Input::Button(Button::R)]);
         self.step = Some(RunningStep {

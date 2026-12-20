@@ -64,12 +64,13 @@ systemd-run --quiet --wait --pipe --collect \
 # 終わり (EXIT の trap が新しい版を消す)、何も変えない
 echo "switching switch2-controller-api to ${release##*/}" >&2
 
-install -D -m 0644 "${src}/deploy/bluetooth-override.conf" /etc/systemd/system/bluetooth.service.d/switch2-controller-api.conf
-install -m 0644 "${src}/deploy/switch2-controller-api.service" /etc/systemd/system/switch2-controller-api.service
+# udevadm の失敗で、unit だけを置き換えたまま止まらないよう、unit より先に入れる
 install -m 0644 "${src}/deploy/bluetooth-adapter.rules" /etc/udev/rules.d/90-switch2-controller-api.rules
 udevadm control --reload
 # 今つながっているアダプタにも rule を当てる (次に抜き差しするまで待たない)
 udevadm trigger --settle --action=change --subsystem-match=usb --attr-match=bDeviceClass=e0
+install -D -m 0644 "${src}/deploy/bluetooth-override.conf" /etc/systemd/system/bluetooth.service.d/switch2-controller-api.conf
+install -m 0644 "${src}/deploy/switch2-controller-api.service" /etc/systemd/system/switch2-controller-api.service
 systemctl daemon-reload
 # 切り替えた後に失敗して終わるとき (EXIT の trap) に、unit の状態と journal と、最後に確かめた版へ戻す command を出す。
 # current が指す新しい版は消さず、次に確かめ終えた deploy が消す

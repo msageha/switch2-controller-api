@@ -216,9 +216,9 @@ impl Switches {
         state.player = Some(1);
     }
 
-    /// 今の session と Switch の接続が切れる。session は切断を検知すると、理由を残して終わる。
+    /// 今の session と Switch の接続が切れる。session は切断を検知すると終わる。
     pub fn lose_connection(&self) {
-        self.crash("lost the connection to the Switch: Connection reset by peer (os error 104)");
+        self.update_session(|state| state.phase = SessionPhase::Disconnected);
     }
 
     /// 今の session が、Switch からの接続の待ち受けに移る (再接続に失敗すると待ち受ける)。

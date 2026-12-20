@@ -45,11 +45,13 @@ const MAX_ADAPTER_RESET_DELAY: Duration = Duration::from_hours(3);
 /// Switch との接続の状態。
 ///
 /// - disconnected: controller が無い (再接続の対象が無い、mode が stopped、作るのに失敗した後、起動の直後の最初の確認の前)
+///   か、Switch との接続が切れて controller が止まった (Switch のスリープ等)。mode が pairing か、reconnect で再接続の対象が
+///   あれば、RETRY_INTERVAL 秒以内に controller を作り直す
 /// - initializing: controller を作っている (前の controller を止めてから、アダプタを設定し終えるまで)
 /// - connecting: Switch からの接続 (ペアリング・再接続) を待ち受けている。接続してきた Switch との初期化の間も含む
 /// - reconnecting: こちらから Switch へ接続している。接続した後、Switch が handshake で player 番号を決めるまでを含む
 /// - connected: 再接続の対象の Switch に接続し、Switch が player 番号を決めた。入力を受け付ける
-/// - crashed: controller が止まった。mode が pairing か、再接続の対象があれば、RETRY_INTERVAL 秒以内に作り直す
+/// - crashed: controller が失敗で止まった (理由は error)。mode が pairing か、再接続の対象があれば、RETRY_INTERVAL 秒以内に作り直す
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, ToSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum ConnectionState {
@@ -410,6 +412,12 @@ impl Controller {
             let mut state = lock(&self.state);
             // 接続し直すよう頼まれたときは、それまでに失敗が続いていても、失敗の直後から早く試し直す
             state.reconnect_retry_interval = MIN_RETRY_INTERVAL;
+            // アダプタのリセットの間隔がスリープの間に延びていれば、頼まれたときから最初の間隔で数え直す。延びていないときに
+            // 数え直すと、短い間隔で頼み続ける client の間、リセットが起きない
+            if state.adapter_reset_delay > ADAPTER_RESET_DELAY {
+                state.unreachable_since = None;
+                state.adapter_reset_delay = ADAPTER_RESET_DELAY;
+            }
             // 止めるまでにペアリングを終えた。その接続は止めたので、問い合わせ直して失敗で断ることはせず、ペアリングで決まった
             // 対象へ、見張りにすぐ接続させる
             if paired_meanwhile(&state) {
@@ -800,6 +808,7 @@ impl Controller {
             let mut state = lock(&self.state);
             if state.mode != ConnectionMode::Reconnect || state.switch_address.is_none() {
                 state.unreachable_since = None;
+                state.adapter_reset_delay = ADAPTER_RESET_DELAY;
                 return false;
             }
             let since = *state.unreachable_since.get_or_insert(now);
@@ -814,9 +823,7 @@ impl Controller {
             }
             let next_delay = state.adapter_reset_delay.saturating_mul(2).min(MAX_ADAPTER_RESET_DELAY);
             warn!(
-                "the Switch has not connected for {} minutes; resetting the Bluetooth adapter {} (the next reset waits {} \
-                 minutes)",
-                now.saturating_sub(since).as_secs() / 60,
+                "the Switch has not connected; resetting the Bluetooth adapter {} (the next reset waits {} minutes)",
                 adapter.path,
                 next_delay.as_secs() / 60,
             );
@@ -833,8 +840,9 @@ impl Controller {
             warn!("{error}");
             state.error = Some(error.to_string());
         }
-        // アダプタが現れ直す (数秒) のを待ってから作り直し、こちらからの再接続は短い間隔から試す
-        state.next_retry = now.saturating_add(MIN_RETRY_INTERVAL);
+        // アダプタが現れ直す (数秒) のを待ってから作り直し、こちらからの再接続は短い間隔から試す。session の停止に時間が
+        // かかりうるので、リセットを終えた時刻から数える
+        state.next_retry = self.clock.now().saturating_add(MIN_RETRY_INTERVAL);
         state.reconnect_retry_interval = MIN_RETRY_INTERVAL;
         true
     }
@@ -925,8 +933,8 @@ impl Controller {
 impl State {
     /// 今の controller の session の状態の写しと接続の状態を返し、接続の結果を再接続の対象・mode・error に写す。
     ///
-    /// 状態・接続先・controller の番号は、別々に読むと間に切断と再接続が挟まりうるので、1 回で読んだ写しから決める。state の lock
-    /// を持つどの入口もこれで読むので、watcher の周期を待たずに、応答と入力の判断が同じ写しにそろう。
+    /// 状態・接続先・controller の番号は、別々に読むと間に切断と controller の作り直しが挟まりうるので、1 回で読んだ写しから
+    /// 決める。state の lock を持つどの入口もこれで読むので、watcher の周期を待たずに、応答と入力の判断が同じ写しにそろう。
     fn refresh(&mut self) -> (Option<Snapshot>, ConnectionState) {
         let Some((index, session)) = &self.session else {
             let connection_state = if self.attaching {
@@ -1043,6 +1051,7 @@ fn connection_state(session: &SessionState) -> ConnectionState {
         // こちらから再接続すると、session は決まるのを待たずに connected にする
         SessionPhase::Connected if session.player.is_none() => ConnectionState::Reconnecting,
         SessionPhase::Connected => ConnectionState::Connected,
+        SessionPhase::Disconnected => ConnectionState::Disconnected,
         SessionPhase::Crashed(_) => ConnectionState::Crashed,
     }
 }
