@@ -190,7 +190,7 @@ struct State {
     attached_at: Duration,
     /// こちらからの次の再接続の試行が失敗したときに、その次の試行までに待つ秒数。試行の成否は時間帯で大きく変わり、続けて
     /// 試すと通ることがあるので、失敗の直後は作り直す間隔の下限から試し直し、続けて失敗するたびに倍にして retry_interval まで
-    /// 延ばす
+    /// 延ばす。Switch が応答した失敗 ([`SessionState::reconnect_answered`]) では延ばさない
     reconnect_retry_interval: Duration,
     /// 再接続の対象とつながっていない状態 (mode が reconnect のときだけ数える) を見始めた時刻か、最後にアダプタのリセットを
     /// 試した (リセットできないと確かめた場合を含む) 時刻
@@ -786,6 +786,19 @@ impl Controller {
                 if connection_state == ConnectionState::Disconnected && snapshot.is_some() {
                     state.next_retry = state.attached_at.saturating_add(MIN_RETRY_INTERVAL);
                     state.reset_after_connecting();
+                }
+                // Switch が応答したのに切られた試行 (待ち受けに移った session が知らせる) は、Switch が起きていて、続けて試すと
+                // 通りうるので、間隔を延ばさずに試し直す。作ったときに延びた間隔で予約した次の試行の時刻も、作ってから下限の
+                // 間隔に縮める。待ち受けに移ったのを見たときに 1 度だけ縮め、後から延ばした時刻 (問い合わせの失敗等) は残す
+                if connection_state == ConnectionState::Connecting
+                    && snapshot
+                        .as_ref()
+                        .is_some_and(|snapshot| snapshot.state.reconnect_answered)
+                {
+                    state.reconnect_retry_interval = MIN_RETRY_INTERVAL;
+                    state.next_retry = state
+                        .next_retry
+                        .min(state.attached_at.saturating_add(MIN_RETRY_INTERVAL));
                 }
                 state.observed = (index, connection_state);
                 state.observed_since = now;

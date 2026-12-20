@@ -252,6 +252,8 @@ pub struct SessionState {
     pub first_connection: Option<Address>,
     /// 最後に実行し終えた入力の ID と、終えた時刻 ([`Clock::now`])
     pub finished_input: Option<(String, Duration)>,
+    /// こちらからの再接続の試行が失敗したが、Switch は応答した (接続できた後に切られた、接続を断られた)。Switch は起きている
+    pub reconnect_answered: bool,
 }
 
 impl SessionState {
@@ -262,6 +264,7 @@ impl SessionState {
             player: None,
             first_connection: None,
             finished_input: None,
+            reconnect_answered: false,
         }
     }
 }
