@@ -35,17 +35,11 @@ impl InputQueue {
     /// 待ち受けに戻って接続し直したときに押す L+R は、Switch が入力を受け付けるのに要るので捨てない。
     pub fn clear(&mut self, id: String) {
         let reconnect_input = if self.current.is_none() { self.step.take() } else { None };
-        self.discard();
+        self.waiting.clear();
+        self.current = None;
         self.step = reconnect_input;
         // 次の周期で始める入力が、押していた入力を離した状態を挟まずに送られないよう、離して待つ macro を先に積む
         self.push(id, Macro::release());
-    }
-
-    /// 実行中と待ち行列の入力を捨てる。
-    pub fn discard(&mut self) {
-        self.waiting.clear();
-        self.current = None;
-        self.step = None;
     }
 
     /// 待ち受けに戻って接続し直した Switch は、L と R を押すまで入力を受け付けないので、最初の周期で押す。

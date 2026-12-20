@@ -20,6 +20,7 @@ flowchart LR
 
 - x86_64 か arm64 (64-bit) の Debian 13 と、Bluetooth Classic (BR/EDR) に対応したアダプタ 1 つ。deploy は x86_64 と arm64 向けの実行ファイルだけを作るので、32-bit の ARM では動きません。BLE は使いません。アダプタが複数あると、API は BlueZ の path の順で最初のアダプタ (通常は `hci0`) を使います。ホストの起動や抜き差しで `hci` の番号が入れ替わると、ペアリングしたアダプタと食い違います。
 - input plugin が HID の L2CAP の PSM を先に取らないよう、BlueZ の plugin をすべて外して bluetoothd を動かすので、ほかの Bluetooth 機器 (キーボード等) と同じホストでは使えません。専用の VM などで動かします。API は再接続の対象の link key を持っていれば、controller を作るたびに、kernel が持つアダプタの link key をその key だけに置き換えるので、BlueZ が key を保存したほかの機器は、bluetoothd が起動し直すまで認証できません (「接続」)。
+- アダプタは USB で、device class が 0xE0 (Wireless Controller) のものを使います。firmware が止まったアダプタを API が USB でリセットする (「接続」) のに、deploy の udev rule がこの class の機器の device node を service の group に許すためです。ほかの class のアダプタでも動きますが、リセットは権限が無く失敗し、journal に理由を残します。
 - アダプタの firmware はホストに入れておきます。deploy は入れません。たとえば Realtek のアダプタは、Debian の `firmware-realtek` (apt の `non-free-firmware`) が要ります。
 - LXC などネットワーク名前空間を分けたコンテナでは動きません。カーネルは Bluetooth のソケットをホストのネットワーク名前空間でしか作らせないためです。
 
@@ -38,7 +39,7 @@ DEPLOY_HOST=<user>@<host> mise run deploy
 1. BlueZ が入っていなければ apt で入れる (入っている BlueZ は更新しません。更新は bluetoothd を起動し直し、稼働中の API も止めるので、host の package の更新で行います)
 2. 実行ファイルと web UI を `/opt/switch2-controller-api/releases/` の下の新しい directory に置く
 3. 新しい版が動き、今の設定 (`/etc/switch2-controller-api.env`) を受け付けることを確かめる
-4. bluetoothd を plugin なしで起動する drop-in (`deploy/bluetooth-override.conf` を `/etc/systemd/system/bluetooth.service.d/switch2-controller-api.conf` に置く) と、API の systemd unit (`deploy/switch2-controller-api.service`) を入れる
+4. bluetoothd を plugin なしで起動する drop-in (`deploy/bluetooth-override.conf` を `/etc/systemd/system/bluetooth.service.d/switch2-controller-api.conf` に置く) と、API の systemd unit (`deploy/switch2-controller-api.service`) と、Bluetooth の USB アダプタの udev rule (`deploy/bluetooth-adapter.rules` を `/etc/udev/rules.d/90-switch2-controller-api.rules` に置き、今つながっているアダプタにも当てる。API にアダプタのリセットを許し、USB の autosuspend を止める) を入れる
 5. API を止めて `/opt/switch2-controller-api/current` (symlink) を新しい版に向け直し、起動する
 6. API が `/api/health` に応え、5 秒後も起動し直さずに応えることを確かめてから、前の版を消す
 
@@ -94,12 +95,14 @@ Switch 2 はペアリングで No Bonding を指定するので、kernel はペ�
 
 対象と `mode` と、対象の link key は `/var/lib/switch2-controller-api/reconnect-target.json` に残し、API が起動し直しても (watchdog などによる自動の起動し直しを含む) 使います。link key があればその Switch を操作できるので、この file と directory は service の user だけが読めます。`/api/disconnect` で止めたこと (`stopped`) も続きます。対象を残していないとき (最初の起動等) は、`SWITCH_ADDRESS` の Switch を対象にします。この file を読めないと API は起動せず、journal にその path を出します。file を消すと、対象と `mode` と link key を忘れて起動します (`mode` は `reconnect`)。書き込めないとき (disk の不具合等) は journal に理由を出し、書けるまで書き直します。対象を替えると、前の対象の link key は file から消えます。アダプタを替えたときは、Switch が新しいアダプタを知らないので `/api/pair` で再ペアリングします。
 
-接続が切れると、API が同じ Switch へ 2 回まで再接続を試し (`state` は `reconnecting`)、失敗すると待ち受け (`connecting`) に移ります。その後の動きは、再接続の対象の link key を API か BlueZ が持っているか (`/api/status` の `bluetooth.switch_bonded`) で変わります。
+接続が切れると、controller は切れた理由を `error` と journal に残して止まり (`state` は `crashed`)、API が作り直します。作り直した後の動きは、再接続の対象の link key を API か BlueZ が持っているか (`/api/status` の `bluetooth.switch_bonded`) で変わります。
 
-- 持っているとき (ペアリングした Switch): controller を作り直し、こちらから再接続を試します。アダプタによっては、こちらからの接続の多くを Switch が直後に切り、通るかどうかが時間帯で大きく変わるので、失敗した直後は 10 秒の間隔で試し直し、続けて失敗するたびに間隔を倍にして `RETRY_INTERVAL` 秒まで延ばします。試行に失敗して待ち受けに移ってから 10 秒は、本体からの接続を受けられるよう作り直しません。間隔は、Switch に接続したときと `/api/reconnect` を送ったときに 10 秒から数え直します。
+- 持っているとき (ペアリングした Switch): controller を作り直し、こちらから再接続を試します。アダプタによっては、こちらからの接続の多くを Switch が直後に切り、通るかどうかが時間帯で大きく変わるので、失敗した直後は 10 秒の間隔で試し直し、続けて失敗するたびに間隔を倍にして `RETRY_INTERVAL` 秒まで延ばします。試行に失敗すると待ち受け (`connecting`) に移り、そこから 10 秒は、本体からの接続を受けられるよう作り直しません。待ち受けに本体が接続し直したときは、入力を受け付けさせるために L と R を 1 回押します。間隔は、Switch に接続したときと `/api/reconnect` を送ったときに 10 秒から数え直します。
 - 持っていないとき (ペアリングの前に `SWITCH_ADDRESS` や `/api/reconnect` で対象を決めた等): こちらからは接続せず、待ち受けを続けて本体からの再接続・再ペアリングを待ちます。こちらから接続しても認証できないためです。本体から接続してこなければ、「持ちかた/順番を変える」を開いて再ペアリングし、ペアリングの手順 3 と同じく `a` を 1 回押して画面を閉じます。
 
 controller (Switch と HID で話す処理) が失敗で止まると `state` は `crashed` になり、理由を `error` と journal に残します。`mode` が `pairing` か、再接続の対象があれば、`RETRY_INTERVAL` 秒以内に controller を作り直します。
+
+アダプタは、kernel にも bluetoothd にも誤りを出さないまま Switch と接続できなくなることがあり、API と bluetoothd を起動し直しても直りません (USB のリセットか抜き差しで、firmware を読み込み直すと直ります)。`mode` が `reconnect` で再接続の対象と 10 分つながらなければ、API はアダプタを USB でリセットし、firmware を読み込み直させます (journal に `resetting the Bluetooth adapter` を残します)。リセットの後は、アダプタが現れ直してから controller を作り直し、再接続を続けます。Switch 2 のスリープ中もつながらないのでリセットしますが、続けてつながらない間はリセットの間隔を倍にして 3 時間まで延ばし、接続すると 10 分に戻します。リセットでも直らないときは、アダプタを抜き差しします。
 
 Switch 2 がスリープ中は再接続できません。Switch 2 のスリープは、この API が模す Switch 1 世代の Pro Controller では解除できないので、本体の電源ボタンか Joy-Con 2・Switch 2 の Pro Controller で解除します。スリープが長いと再接続の試行の間隔は `RETRY_INTERVAL` 秒まで延びているので、解除した後に早くつなぐときは `/api/reconnect` を送ります。こちらから再接続するときは、「持ちかた/順番を変える」の画面を閉じておきます。
 
@@ -117,7 +120,7 @@ Switch 2 がスリープ中は再接続できません。Switch 2 のスリー�
 
 `/api/clear` にも `input_epoch` を付けられます。付けた値が今の値と同じときだけ止め、違えば止めずに `409` を返します (`409` は、値を読んだ後に止められたか接続が替わったことを示し、その後の入力は止めていません)。止めたかが分からない失敗 (応答が届かない・proxy の `502`・`504`) の後は、同じ値で送り直します。前の要求が処理済みなら `409`、まだなら今回の要求で止まり、後から届いた前の要求は値が合わずに何もしません。
 
-実行を待つ入力が 60 秒分を超えている間は、新しい入力を `429` で断り、受け付けられるようになるまでの見込みの秒数を `Retry-After` で返します。待つ秒数は、実行中と待っている入力の各行から見積もります。API は約 7.6 ms (132 Hz) の周期で入力を進めるので、各行は書いた秒数に 1〜2 周期を足した時間で数え、0 秒の行は 1 周期で数えます。今の見込みは `/api/status` の `pending_input_seconds` で分かります。1 つの macro は 60 秒より長くても受け付けます。すぐに次の入力を送るときは、`/api/clear` で待っている入力を捨てます。
+実行を待つ入力が 60 秒分を超えている間は、新しい入力を `429` で断り、受け付けられるようになるまでの見込みの秒数を `Retry-After` で返します。待つ秒数は、実行中と待っている入力の各行から見積もります。API は約 8.3 ms (120 Hz) の周期で入力を進めるので、各行は書いた秒数に 1〜2 周期を足した時間で数え、0 秒の行は 1 周期で数えます。今の見込みは `/api/status` の `pending_input_seconds` で分かります。1 つの macro は 60 秒より長くても受け付けます。すぐに次の入力を送るときは、`/api/clear` で待っている入力を捨てます。
 
 ```bash
 curl -X POST http://<host>:8000/api/press -H 'Content-Type: application/json' -d '{"buttons": ["a"]}'

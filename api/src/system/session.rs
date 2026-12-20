@@ -1,5 +1,5 @@
 //! Switch と HID で話す controller の session: アダプタを Pro Controller として設定し、Switch と接続して、入力の report を
-//! 132 Hz で送る。切断を検知すると、同じ Switch へ再接続を試し、だめなら待ち受けに戻る。
+//! 送る。切断を検知すると session を終える (再接続は、前の接続の後始末と link key の復元を行う controller が作り直して行う)。
 
 use std::collections::HashMap;
 use std::convert::Infallible;
@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use tracing::{debug, error, warn};
+use tracing::{debug, error, info, warn};
 use zbus::Variant;
 
 use crate::bluetooth::{
@@ -19,7 +19,7 @@ use crate::bluetooth::{
 use crate::input_macro::CYCLES_PER_SECOND;
 use crate::system::dbus::Bus;
 use crate::system::input::InputQueue;
-use crate::system::protocol::{Protocol, REPORT_SIZE};
+use crate::system::protocol::{Protocol, REPORT_SIZE, is_subcommand_reply};
 use crate::system::socket::{HCI_CHANNEL_RAW, HciSocket, L2capSocket, WaitError};
 
 /// HID の control channel と interrupt channel の L2CAP の PSM
@@ -28,8 +28,6 @@ const INTERRUPT_PSM: u16 = 19;
 /// Switch が HID の 2 本をつないでから、handshake (Switch が player 番号と振動を設定すると終わる) を終えるまでの期限。
 /// 通常は数秒で済む
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_mins(1);
-/// 切断を検知した後に、同じ Switch へこちらから再接続を試す回数
-const RECONNECT_ATTEMPTS: u32 = 2;
 /// session の D-Bus の呼び出しの期限
 const DBUS_TIMEOUT: Duration = Duration::from_secs(10);
 /// 待ち受けの間に、接続と切断を繰り返す機器を探す間隔
@@ -157,7 +155,6 @@ struct Server<'a> {
     bus: Bus,
     protocol: Protocol,
     input: InputQueue,
-    connection: u64,
     /// 接続を受ける Switch。ペアリングの待ち受けでは、最初に接続した Switch に決まる
     target: Option<Address>,
 }
@@ -171,7 +168,6 @@ impl<'a> Server<'a> {
             adapter,
             bus,
             input: InputQueue::default(),
-            connection: 0,
             target: target.address(),
         })
     }
@@ -186,8 +182,11 @@ impl<'a> Server<'a> {
             SessionTarget::Reconnect(address) => match self.reconnect(address) {
                 Ok(connection) => (connection, address),
                 Err(Failure::Connection(error)) => {
-                    debug!("cannot reconnect to {address}: {error}");
-                    self.connect()?
+                    warn!("cannot reconnect to {address}: {error}; waiting for it to connect");
+                    let connection = self.connect()?;
+                    // 待ち受けに接続し直した Switch は、L と R を押すまで入力を受け付けない
+                    self.input.press_l_and_r();
+                    connection
                 }
                 Err(failure) => return Err(failure),
             },
@@ -199,7 +198,13 @@ impl<'a> Server<'a> {
             state.phase = SessionPhase::Connected;
             state.player = player;
         });
-        self.main_loop(connection)
+        let Err(failure) = self.send_reports(&connection);
+        // Switch がスリープや切断で接続を切った。前の接続の後始末と link key の復元が要るので、session の中では接続し直さず、
+        // controller に作り直させる
+        Err(match failure {
+            Failure::Connection(error) => Failure::Fatal(format!("lost the connection to the Switch: {error}")),
+            failure => failure,
+        })
     }
 
     /// アダプタを Pro Controller として見つけられ、ペアリングできるようにする。
@@ -235,7 +240,7 @@ impl<'a> Server<'a> {
             match self.listen_once() {
                 Ok(connection) => return Ok(connection),
                 // Switch が接続の途中で切った等。待ち受けを作り直す
-                Err(Failure::Connection(error)) => debug!("the connection from a Switch failed: {error}"),
+                Err(Failure::Connection(error)) => warn!("the connection from a Switch failed: {error}"),
                 Err(failure) => return Err(failure),
             }
         }
@@ -277,13 +282,13 @@ impl<'a> Server<'a> {
         let watching = WatchingDevices::start(self.adapter.clone());
         let (itr, peer) = interrupt.accept(self.stop(), || Ok::<(), Failure>(()))??;
         drop(watching);
+        itr.minimize_send_buffer()?;
         // 再接続の対象と別の Switch は入力を送る相手ではないので、handshake で待ち受けを塞がないよう、すぐに切る
         if let Some(target) = self.target
             && peer != target
         {
-            warn!("{peer} connected instead of {target}; disconnecting it");
             return Err(Failure::Connection(std::io::Error::other(format!(
-                "{peer} connected instead of {target}"
+                "{peer} connected instead of {target}; disconnecting it"
             ))));
         }
         self.shared.update(|state| state.phase = SessionPhase::Handshaking);
@@ -299,7 +304,7 @@ impl<'a> Server<'a> {
         // Switch の応答を促すため、空の入力の report を送る
         self.protocol.process(None);
         itr.send(&self.protocol.take_report())?;
-        self.handshake(&itr, Some(accepted_at))?;
+        self.handshake(&itr, accepted_at)?;
         // ペアリングでは API がこの Switch を再接続の対象にする。connected を書く前に残し、API が connected を見たときには
         // 対象が決まっているようにする
         self.shared.update(|state| {
@@ -337,6 +342,7 @@ impl<'a> Server<'a> {
         }
         control.connect(address, CONTROL_PSM, self.stop())?;
         interrupt.connect(address, INTERRUPT_PSM, self.stop())?;
+        interrupt.minimize_send_buffer()?;
         // Switch の応答を促すため、空の入力の report を送る
         self.protocol.process(None);
         interrupt.send(&self.protocol.take_report())?;
@@ -346,27 +352,36 @@ impl<'a> Server<'a> {
         })
     }
 
-    /// Switch が player 番号と振動を設定するまで report に応える。`deadline_from` があれば、その時刻から
+    /// Switch が player 番号と振動を設定するまで report に応える。待ち受けに Switch が接続した `accepted_at` から
     /// [`HANDSHAKE_TIMEOUT`] を過ぎると session を止める。
-    fn handshake(&mut self, interrupt: &L2capSocket, deadline_from: Option<Instant>) -> Result<(), Failure> {
+    fn handshake(&mut self, interrupt: &L2capSocket, accepted_at: Instant) -> Result<(), Failure> {
         let mut received_first_message = false;
         let mut buffer = [0; REPORT_SIZE];
+        // 送れなかった report と、それに応えた Switch の report の長さ。report は subcommand への応答を含みうるので、作り直さずに
+        // 送り直す
+        let mut unsent: Option<([u8; REPORT_SIZE], usize)> = None;
         loop {
             if self.stop().load(Ordering::SeqCst) {
                 return Err(Failure::Stopped);
             }
-            if let Some(accepted_at) = deadline_from {
-                check_handshake_deadline(accepted_at)?;
-            }
-            let reply = interrupt
-                .try_recv(&mut buffer)?
-                .filter(|length| *length > 0)
-                .map(|length| &buffer[..length]);
-            received_first_message |= reply.is_some();
-            let reply_length = reply.map_or(0, <[u8]>::len);
-            self.protocol.process(reply);
-            match interrupt.send(&self.protocol.take_report()) {
-                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => continue,
+            check_handshake_deadline(accepted_at)?;
+            let (report, reply_length) = if let Some(unsent) = unsent.take() {
+                unsent
+            } else {
+                let reply = interrupt
+                    .try_recv(&mut buffer)?
+                    .filter(|length| *length > 0)
+                    .map(|length| &buffer[..length]);
+                received_first_message |= reply.is_some();
+                let reply_length = reply.map_or(0, <[u8]>::len);
+                self.protocol.process(reply);
+                (self.protocol.take_report(), reply_length)
+            };
+            match interrupt.send(&report) {
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    unsent = Some((report, reply_length));
+                    continue;
+                }
                 result => result?,
             }
             if reply_length > 45 && self.protocol.vibration_enabled && self.protocol.player.is_some() {
@@ -395,32 +410,26 @@ impl<'a> Server<'a> {
         Ok(())
     }
 
-    fn main_loop(&mut self, mut connection: HidConnection) -> Result<(), Failure> {
-        let mut clock = LoopClock::default();
-        loop {
-            let Err(failure) = self.send_reports(&connection, &mut clock);
-            // Switch がスリープや切断で接続を切った
-            let Failure::Connection(error) = failure else {
-                return Err(failure);
-            };
-            debug!("connection lost: {error}");
-            connection = self.restore_connection()?;
-        }
-    }
-
     /// `connection` で、周期ごとに Switch の report に応え、入力の report を送る。接続が切れるまで続ける。
-    fn send_reports(&mut self, connection: &HidConnection, clock: &mut LoopClock) -> Result<Infallible, Failure> {
+    fn send_reports(&mut self, connection: &HidConnection) -> Result<Infallible, Failure> {
+        let mut clock = LoopClock::default();
         // 何も押していないときは、report が変わったときと、接続を保つために 1 秒ごとにだけ送る (「持ちかた/順番を変える」の
         // 画面で送り続けると、Switch の処理が追いつかない)
         let mut cached_report: Option<[u8; REPORT_SIZE - 3]> = None;
         let mut tick: u32 = 1;
         let mut buffer = [0; REPORT_SIZE];
         let mut reported_player = self.protocol.player;
+        // 送れなかった subcommand の応答。Switch は応答を待つので、次の周期に送り直す (その間、Switch の次の report は読まない)
+        let mut unsent_reply: Option<[u8; REPORT_SIZE]> = None;
         loop {
             clock.wait_next_cycle(self.stop())?;
-            let reply = connection.interrupt.try_recv(&mut buffer)?.filter(|length| *length > 0);
             self.take_commands();
-            self.protocol.process(reply.map(|length| &buffer[..length]));
+            if let Some(reply) = unsent_reply.take() {
+                self.protocol.restore_reply(reply);
+            } else {
+                let received = connection.interrupt.try_recv(&mut buffer)?.filter(|length| *length > 0);
+                self.protocol.process(received.map(|length| &buffer[..length]));
+            }
             if let Some(input) = self.input.start_cycle() {
                 self.protocol.set_input(&input);
             }
@@ -432,8 +441,11 @@ impl<'a> Server<'a> {
                         cached_report = Some(report[3..].try_into().expect("the report has a body"));
                         tick = 0;
                     }
-                    // 送る余地が無い。入力の行を進めずに、次の周期に同じ入力を送り直す
-                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => continue,
+                    // 送る余地が無い。入力の行を進めずに、次の周期にその周期の入力を送り直す
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        unsent_reply = is_subcommand_reply(&report).then_some(report);
+                        continue;
+                    }
                     Err(error) => return Err(error.into()),
                 }
             }
@@ -454,66 +466,15 @@ impl<'a> Server<'a> {
         }
     }
 
-    /// 受け取った命令を入力の列に積む。今の接続の番号と違う命令は、切断の前に作られたものなので捨てる。
+    /// 受け取った命令を入力の列に積む。
     fn take_commands(&mut self) {
         let commands = mem::take(&mut *self.shared.commands.lock().unwrap_or_else(PoisonError::into_inner));
         for command in commands {
             match command {
-                SessionCommand::Input { id, connection, input } if connection == self.connection => {
-                    self.input.push(id, input);
-                }
-                SessionCommand::Clear { id, connection } if connection == self.connection => self.input.clear(id),
-                _ => {}
+                SessionCommand::Input { id, input } => self.input.push(id, input),
+                SessionCommand::Clear { id } => self.input.clear(id),
             }
         }
-    }
-
-    /// 切断を検知した後に接続を作り直す。同じ Switch へ再接続を試し、だめなら待ち受けに戻る。
-    fn restore_connection(&mut self) -> Result<HidConnection, Failure> {
-        // 切断の前の入力を再接続の後に実行しないよう、接続の番号を進めて積んだ入力を捨てる。番号と reconnecting は同時に
-        // 書き、API が新しい番号と connected を同時に読んで、切断の後の入力を新しい番号で受け付けることが無いようにする
-        self.connection += 1;
-        let connection = self.connection;
-        self.shared.update(|state| {
-            state.phase = SessionPhase::Reconnecting;
-            state.connection = connection;
-        });
-        self.input.discard();
-        let address = self.target.expect("a connected session has a Switch");
-        for _ in 0..RECONNECT_ATTEMPTS {
-            debug!("reconnecting to {address}");
-            self.protocol = Protocol::new(self.adapter.address);
-            let result = self.reconnect(address).and_then(|connection| {
-                self.handshake(&connection.interrupt, None)?;
-                Ok(connection)
-            });
-            match result {
-                Ok(connection) => {
-                    let player = self.protocol.player;
-                    self.shared.update(|state| {
-                        state.phase = SessionPhase::Connected;
-                        state.player = player;
-                    });
-                    return Ok(connection);
-                }
-                Err(Failure::Connection(error)) => {
-                    debug!("cannot reconnect to {address}: {error}");
-                    self.sleep(Duration::from_millis(500))?;
-                }
-                Err(failure) => return Err(failure),
-            }
-        }
-        debug!("waiting for {address} to connect again");
-        // 待ち受けは再接続の対象 (この session が接続した Switch) だけを受け付け、ほかの Switch は handshake の前に切る
-        let (connection, _) = self.connect()?;
-        // 待ち受けに戻って接続し直した Switch は、L と R を押すまで入力を受け付けない
-        self.input.press_l_and_r();
-        let player = self.protocol.player;
-        self.shared.update(|state| {
-            state.phase = SessionPhase::Connected;
-            state.player = player;
-        });
-        Ok(connection)
     }
 }
 
@@ -541,7 +502,7 @@ impl WatchingDevices {
             let bus = match Bus::system(DBUS_TIMEOUT) {
                 Ok(bus) => bus,
                 Err(error) => {
-                    debug!("cannot watch the connected Bluetooth devices: {error}");
+                    warn!("cannot watch the connected Bluetooth devices: {error}");
                     return;
                 }
             };
@@ -552,7 +513,7 @@ impl WatchingDevices {
             }
         });
         if let Err(error) = spawned {
-            debug!("cannot start watching the connected Bluetooth devices: {error}");
+            warn!("cannot start watching the connected Bluetooth devices: {error}");
         }
         Self(watching)
     }
@@ -602,9 +563,9 @@ impl DeviceResetter {
                 return;
             }
             if *count >= 2 {
-                debug!("removing {path}, which connected and disconnected twice");
+                info!("removing {path}, which connected and disconnected twice");
                 if let Err(error) = bus.remove_device(adapter, path) {
-                    debug!("cannot remove {path}: {error}");
+                    warn!("cannot remove {path}: {error}");
                 }
                 *count = 0;
             }

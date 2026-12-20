@@ -17,11 +17,11 @@ pub struct BluetoothStatus {
     /// BlueZ が再接続の対象とペアリングしているか。対象が無いときは null
     #[schema(required = true)]
     pub switch_paired: Option<bool>,
-    /// 再接続の対象の link key を、この API か BlueZ が保存しているか。true なら、切断の後に同じ Switch への再接続 (最大 2 回) が
-    /// 失敗しても、こちらから再接続を試し続ける (失敗した直後は 10 秒の間隔から始め、続けて失敗するたびに倍にして
-    /// RETRY_INTERVAL まで延ばし、接続するか /api/reconnect を受けると 10 秒から数え直す)。false なら Switch からの接続を
-    /// 待ち受ける。Switch 2 はペアリングで No Bonding を指定するので BlueZ は link key を保存しないが、この API はペアリングで
-    /// 決まった key を保存する。対象が無いときは null
+    /// 再接続の対象の link key を、この API か BlueZ が保存しているか。true なら、切断の後にこちらから再接続を試し続ける
+    /// (失敗した直後は 10 秒の間隔から始め、続けて失敗するたびに倍にして RETRY_INTERVAL まで延ばし、接続するか
+    /// /api/reconnect を受けると 10 秒から数え直す)。false なら Switch からの接続を待ち受ける。Switch 2 はペアリングで
+    /// No Bonding を指定するので BlueZ は link key を保存しないが、この API はペアリングで決まった key を保存する。対象が
+    /// 無いときは null
     #[schema(required = true)]
     pub switch_bonded: Option<bool>,
     /// 再接続の対象と Bluetooth でつながっているか。対象が無いときは null

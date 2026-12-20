@@ -141,7 +141,8 @@ impl Protocol {
             }
             0x48 => {
                 self.set_subcommand_reply();
-                self.set_ack(0x82, 0x48);
+                // 本物の controller と同じく、data の無い ACK (0x80) で応える。0x82 は data 付きの ACK を表す
+                self.set_ack(0x80, 0x48);
                 self.vibration_enabled = true;
             }
             0x30 => {
@@ -167,6 +168,13 @@ impl Protocol {
             }
             _ => self.set_full_input_report(),
         }
+    }
+
+    /// 送れなかった subcommand の応答 `report` を、次に送る report に戻す。入力の部分 (timer・ボタン・スティック) は、この
+    /// 周期のものに組み直す。
+    pub fn restore_reply(&mut self, report: [u8; REPORT_SIZE]) {
+        self.report = report;
+        self.set_standard_input_report();
     }
 
     /// report のボタンとスティックを `input` にする。スティックを指定しなければ、中心のまま。
@@ -290,6 +298,11 @@ impl Protocol {
             _ => {}
         }
     }
+}
+
+/// `report` が Switch の subcommand への応答か。
+pub fn is_subcommand_reply(report: &[u8; REPORT_SIZE]) -> bool {
+    report[1] == 0x21
 }
 
 /// 12 bit の (x, y) を、report と SPI の 3 byte (x と y を little endian で詰めたもの) にする。

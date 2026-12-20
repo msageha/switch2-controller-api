@@ -9,6 +9,7 @@ mod mgmt;
 mod protocol;
 mod session;
 mod socket;
+mod usb;
 
 use std::io;
 use std::sync::OnceLock;
@@ -63,6 +64,10 @@ impl Bluetooth for SystemBluetooth {
 
     fn link_key_events(&self) -> io::Result<Box<dyn LinkKeyEvents>> {
         Ok(Box::new(mgmt::ManagementEvents::open()?))
+    }
+
+    fn reset_adapter(&self, adapter: &Adapter) -> Result<(), AdapterUnavailableError> {
+        usb::reset_adapter(adapter.index())
     }
 
     fn start_session(&self, adapter: &Adapter, target: SessionTarget) -> io::Result<Box<dyn Session>> {
