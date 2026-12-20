@@ -307,7 +307,10 @@ impl<'a> Server<'a> {
                 "{peer} connected instead of {target}; disconnecting it"
             ))));
         }
-        self.shared.update(|state| state.phase = SessionPhase::Handshaking);
+        self.shared.update(|state| {
+            state.phase = SessionPhase::Handshaking;
+            state.handshakes += 1;
+        });
         let accepted_at = Instant::now();
         // HID では Switch が control channel を先につなぐので、interrupt channel を受けた時点で 2 本ともつながっている
         let (control, control_peer) = control.accept(self.stop(), || check_handshake_deadline(accepted_at))??;
@@ -357,6 +360,9 @@ impl<'a> Server<'a> {
             socket.bind(Some(self.adapter.address), 0)?;
         }
         control.connect(address, CONTROL_PSM, self.stop())?;
+        // Switch が接続を受けたかは、channel がつながったことで決める。connect の errno は、断られた (ECONNREFUSED) 場合も、
+        // Switch が応答しないまま kernel の L2CAP の接続が時間切れになると同じ値になるので、根拠にしない
+        self.shared.update(|state| state.reconnect_accepted = true);
         interrupt.connect(address, INTERRUPT_PSM, self.stop())?;
         interrupt.minimize_send_buffer()?;
         // Switch の応答を促すため、空の入力の report を送る

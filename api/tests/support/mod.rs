@@ -226,6 +226,14 @@ impl Switches {
         self.update_session(|state| state.phase = SessionPhase::Connecting);
     }
 
+    /// 今の session の再接続の試行が、Switch が接続を受けた後に切られて失敗し、待ち受けに移る。
+    pub fn listen_after_switch_accepts(&self) {
+        self.update_session(|state| {
+            state.reconnect_accepted = true;
+            state.phase = SessionPhase::Connecting;
+        });
+    }
+
     /// 今の session が、理由として `error` を残して止まる。
     pub fn crash(&self, error: &str) {
         self.update_session(|state| state.phase = SessionPhase::Crashed(error.to_owned()));

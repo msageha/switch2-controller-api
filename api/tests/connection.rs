@@ -389,6 +389,12 @@ impl<'a> Reconnecting<'a> {
         wait_for_one_check(self.systemd);
     }
 
+    /// 今の試行が、Switch が接続を受けた後に切られて失敗し、待ち受けに移ったのを API が見るまで待つ。
+    fn listen_after_switch_accepts(&self) {
+        self.switches.listen_after_switch_accepts();
+        wait_for_one_check(self.systemd);
+    }
+
     /// 時計を進めると、`seconds` 秒が過ぎたときに初めて次の試行を始めることを確かめる。
     fn assert_next_attempt_after(&mut self, seconds: u64) {
         self.switches.advance(seconds - 1);
@@ -411,6 +417,25 @@ fn bonded_switch_that_does_not_answer_is_reconnected_to_at_intervals_doubling_up
     let mut reconnecting = Reconnecting::new(&api);
     reconnecting.wait_for_attempt(1);
     for seconds in [10, 20, 40, 45, 45] {
+        reconnecting.listen();
+        reconnecting.assert_next_attempt_after(seconds);
+    }
+}
+
+#[test]
+fn reconnect_that_the_switch_accepted_before_failing_is_tried_again_after_10_seconds() {
+    let api = TestApi::new();
+    api.switches.set_device(BONDED_SWITCH, BONDED);
+    let _client = api.start_with(with_target(BONDED_SWITCH));
+    let mut reconnecting = Reconnecting::new(&api);
+    reconnecting.wait_for_attempt(1);
+    reconnecting.listen();
+    reconnecting.assert_next_attempt_after(10);
+    // 延びた間隔 (20 秒) を待たない
+    reconnecting.listen_after_switch_accepts();
+    reconnecting.assert_next_attempt_after(10);
+    // Switch が応答しない失敗では、また 10 秒から延ばす
+    for seconds in [10, 20] {
         reconnecting.listen();
         reconnecting.assert_next_attempt_after(seconds);
     }
