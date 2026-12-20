@@ -148,8 +148,8 @@ struct Snapshot {
 /// 再接続の対象は、ペアリングで接続した Switch か、[`Controller::reconnect`] で渡した address。
 /// ペアリングで決まった link key を kernel から受け取って残す (Switch 2 はペアリングで No Bonding を指定するので、kernel は
 /// 接続が切れると key を消し、BlueZ も保存しない)。対象の key をこの API か BlueZ が持つときは、こちらから再接続を試し続ける
-/// (失敗した直後は短い間隔で試し直し、続けて失敗するたびに retry_interval まで延ばす)。key が無いときは、こちらから接続しても
-/// 認証できないので、待ち受けを続けて本体からの再接続・再ペアリングを待つ。
+/// (失敗した直後は短い間隔で試し直し、Switch が接続を受けずに失敗した試行が続くと retry_interval まで間隔を延ばす)。key が
+/// 無いときは、こちらから接続しても認証できないので、待ち受けを続けて本体からの再接続・再ペアリングを待つ。
 pub struct Controller {
     bluetooth: Arc<dyn Bluetooth>,
     clock: Arc<dyn Clock>,

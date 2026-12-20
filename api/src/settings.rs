@@ -18,7 +18,7 @@ pub struct Settings {
     /// 使わない
     pub switch_address: Option<Address>,
     /// Switch に接続できないときに controller を作り直す間隔 (MIN_RETRY_INTERVAL 以上)。link key のある Switch へは
-    /// こちらから再接続し (失敗した直後は MIN_RETRY_INTERVAL の間隔から始め、続けて失敗するたびに倍にしてこの値まで延ばす)、
+    /// こちらから再接続し (Switch が接続を受けずに失敗した試行が続くと、MIN_RETRY_INTERVAL からこの値まで間隔を延ばす)、
     /// 無い Switch には待ち受けを作り直す (待ち受けている間は作り直さない)
     pub retry_interval: Duration,
     /// 再接続の対象と mode と、対象とのペアリングで決まった link key を残し、API が起動し直しても使う directory。
