@@ -209,6 +209,9 @@ struct State {
     /// watcher が最後に見た controller の番号と状態、その状態を見始めた時刻
     observed: (Option<u64>, ConnectionState),
     observed_since: Duration,
+    /// watcher が見ている待ち受け (controller の番号と、その controller が待ち受けで handshake を始めた回数) と、それを
+    /// 見始めた時刻。待ち受けていない間は None
+    listener: Option<((u64, u32), Duration)>,
 }
 
 impl Controller {
@@ -284,6 +287,7 @@ impl Controller {
             input_clears: 0,
             observed: (None, ConnectionState::Disconnected),
             observed_since: now,
+            listener: None,
         };
         Ok(Arc::new(Self {
             bluetooth,
@@ -803,6 +807,13 @@ impl Controller {
                 state.observed = (index, connection_state);
                 state.observed_since = now;
             }
+            let listener = snapshot
+                .as_ref()
+                .filter(|snapshot| snapshot.state.phase == SessionPhase::Connecting)
+                .map(|snapshot| (snapshot.index, snapshot.state.handshakes));
+            if listener != state.listener.map(|(listener, _)| listener) {
+                state.listener = listener.map(|listener| (listener, now));
+            }
             if connection_state == ConnectionState::Crashed && changed {
                 error!(
                     "controller {} stopped: {}",
@@ -826,9 +837,9 @@ impl Controller {
     /// 再接続の対象と [`State::adapter_reset_delay`] つながっていなければ、controller を外してアダプタをリセットする。
     /// リセットしたら true (作り直しは、アダプタが現れ直すのを待ってから次の周期以降に行う)。見張りが `snapshot` を見た後に
     /// session の状態が変わった (Switch が接続した等) ときと、待ち受けに接続した Switch と handshake をしている間は、
-    /// 始まった接続を切らないよう、次の周期に延ばす。試行に失敗して待ち受けに移った直後も
-    /// ([`State::just_started_listening`]) 延ばす。リセットできないアダプタ (USB でない、device node に書き込めない) では、
-    /// controller を外さずに、理由を error に残して次のリセットの時刻まで待つ。
+    /// 始まった接続を切らないよう、次の周期に延ばす。待ち受けを作った直後も ([`State::just_started_listening`]) 延ばす。
+    /// リセットできないアダプタ (USB でない、device node に書き込めない) では、controller を外さずに、理由を error に残して
+    /// 次のリセットの時刻まで待つ。
     fn reset_unresponsive_adapter(&self, snapshot: Option<&Snapshot>, now: Duration) -> bool {
         let adapter = {
             let mut state = lock(&self.state);
@@ -1022,10 +1033,12 @@ impl State {
         self.adapter_reset_delay = ADAPTER_RESET_DELAY;
     }
 
-    /// 見張りが待ち受け (connecting) を見始めてから、作り直す間隔の下限がたっていない。試行に失敗して待ち受けに移った直後は、
-    /// 本体からの接続を受けられるよう、作り直しもアダプタのリセットもしない。
+    /// 見張りが待ち受けを見始めてから、作り直す間隔の下限がたっていない。待ち受けを作った直後 (試行に失敗して待ち受けに
+    /// 移った、待ち受けに接続した Switch との handshake が切れた) は、本体からの接続を受けられるよう、作り直しもアダプタの
+    /// リセットもしない。
     fn just_started_listening(&self, now: Duration) -> bool {
-        self.observed.1 == ConnectionState::Connecting && now.saturating_sub(self.observed_since) < MIN_RETRY_INTERVAL
+        self.listener
+            .is_some_and(|(_, since)| now.saturating_sub(since) < MIN_RETRY_INTERVAL)
     }
 
     /// 接続している `snapshot` の input_epoch。接続が替わったとき (同じ Switch への再接続と API の起動し直しを含む) と、

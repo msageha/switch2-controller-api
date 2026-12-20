@@ -307,7 +307,10 @@ impl<'a> Server<'a> {
                 "{peer} connected instead of {target}; disconnecting it"
             ))));
         }
-        self.shared.update(|state| state.phase = SessionPhase::Handshaking);
+        self.shared.update(|state| {
+            state.phase = SessionPhase::Handshaking;
+            state.handshakes += 1;
+        });
         let accepted_at = Instant::now();
         // HID では Switch が control channel を先につなぐので、interrupt channel を受けた時点で 2 本ともつながっている
         let (control, control_peer) = control.accept(self.stop(), || check_handshake_deadline(accepted_at))??;

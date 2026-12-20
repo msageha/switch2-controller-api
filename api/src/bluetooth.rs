@@ -254,6 +254,9 @@ pub struct SessionState {
     pub finished_input: Option<(String, Duration)>,
     /// こちらからの再接続で、Switch が HID の control channel の接続を受けた。その後に失敗しても、Switch は起きている
     pub reconnect_accepted: bool,
+    /// 待ち受けに接続した Switch と handshake を始めた回数。handshake が切れると待ち受けを作り直すが、見張りが handshake
+    /// の phase を読み損ねても作り直したことを見分けられるよう、phase とは別に数える
+    pub handshakes: u32,
 }
 
 impl SessionState {
@@ -265,6 +268,7 @@ impl SessionState {
             first_connection: None,
             finished_input: None,
             reconnect_accepted: false,
+            handshakes: 0,
         }
     }
 }
