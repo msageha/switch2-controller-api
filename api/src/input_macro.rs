@@ -14,8 +14,8 @@ pub const MAX_STEP_SECONDS: f64 = 60.0;
 /// LOOP と HOLD を展開した後の行数の上限。controller は macro を始める周期の中で展開し、その間 report の送信が止まる。
 /// 止まる時間は行数とともに増えるので、上限を置く
 pub const MAX_STEPS: u64 = 10_000;
-/// controller が 1 秒に入力を進める周期の数
-pub const CYCLES_PER_SECOND: u32 = 132;
+/// controller が 1 秒に入力を進める周期の数。本物の Pro Controller が Bluetooth で入力の report を送る周期に合わせる
+pub const CYCLES_PER_SECOND: u32 = 120;
 /// macro の文字数 (Unicode の code point の数) の上限
 pub const MAX_MACRO_LENGTH: usize = 65_536;
 
@@ -462,7 +462,7 @@ fn parse_step(line: &Line<'_>) -> Result<Step, InvalidMacroError> {
     })
 }
 
-/// `<数字>s` か `<数字>.<1〜3 桁>s` の秒数。小数は 3 桁まで: controller が入力を進める周期 (約 7.6 ms) より細かい値は
+/// `<数字>s` か `<数字>.<1〜3 桁>s` の秒数。小数は 3 桁まで: controller が入力を進める周期 (約 8.3 ms) より細かい値は
 /// 効かず、桁を許すと展開した macro がその分だけ長くなる。
 fn parse_seconds(token: &str) -> Option<f64> {
     let number = token.strip_suffix('s')?;

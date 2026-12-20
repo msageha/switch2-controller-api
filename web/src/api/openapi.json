@@ -551,7 +551,7 @@
               "boolean",
               "null"
             ],
-            "description": "再接続の対象の link key を、この API か BlueZ が保存しているか。true なら、切断の後に同じ Switch への再接続 (最大 2 回) が\n失敗しても、こちらから再接続を試し続ける (失敗した直後は 10 秒の間隔から始め、続けて失敗するたびに倍にして\nRETRY_INTERVAL まで延ばし、接続するか /api/reconnect を受けると 10 秒から数え直す)。false なら Switch からの接続を\n待ち受ける。Switch 2 はペアリングで No Bonding を指定するので BlueZ は link key を保存しないが、この API はペアリングで\n決まった key を保存する。対象が無いときは null"
+            "description": "再接続の対象の link key を、この API か BlueZ が保存しているか。true なら、切断の後にこちらから再接続を試し続ける\n(失敗した直後は 10 秒の間隔から始め、続けて失敗するたびに倍にして RETRY_INTERVAL まで延ばし、接続するか\n/api/reconnect を受けると 10 秒から数え直す)。false なら Switch からの接続を待ち受ける。Switch 2 はペアリングで\nNo Bonding を指定するので BlueZ は link key を保存しないが、この API はペアリングで決まった key を保存する。対象が\n無いときは null"
           },
           "switch_connected": {
             "type": [
@@ -628,7 +628,7 @@
       },
       "ConnectionState": {
         "type": "string",
-        "description": "Switch との接続の状態。\n\n- disconnected: controller が無い (再接続の対象が無い、mode が stopped、作るのに失敗した後、起動の直後の最初の確認の前)\n- initializing: controller を作っている (前の controller を止めてから、アダプタを設定し終えるまで)\n- connecting: Switch からの接続 (ペアリング・再接続) を待ち受けている。接続してきた Switch との初期化の間も含む\n- reconnecting: こちらから Switch へ接続している。接続した後、Switch が handshake で player 番号を決めるまでを含む\n- connected: 再接続の対象の Switch に接続し、Switch が player 番号を決めた。入力を受け付ける\n- crashed: controller が止まった。mode が pairing か、再接続の対象があれば、RETRY_INTERVAL 秒以内に作り直す",
+        "description": "Switch との接続の状態。\n\n- disconnected: controller が無い (再接続の対象が無い、mode が stopped、作るのに失敗した後、起動の直後の最初の確認の前)\n  か、Switch との接続が切れて controller が止まった (Switch のスリープ等)。mode が pairing か、reconnect で再接続の対象が\n  あれば、RETRY_INTERVAL 秒以内に controller を作り直す\n- initializing: controller を作っている (前の controller を止めてから、アダプタを設定し終えるまで)\n- connecting: Switch からの接続 (ペアリング・再接続) を待ち受けている。接続してきた Switch との初期化の間も含む\n- reconnecting: こちらから Switch へ接続している。接続した後、Switch が handshake で player 番号を決めるまでを含む\n- connected: 再接続の対象の Switch に接続し、Switch が player 番号を決めた。入力を受け付ける\n- crashed: controller が失敗で止まった (理由は error)。mode が pairing か、再接続の対象があれば、RETRY_INTERVAL 秒以内に作り直す",
         "enum": [
           "disconnected",
           "initializing",

@@ -216,13 +216,9 @@ impl Switches {
         state.player = Some(1);
     }
 
-    /// 今の session と Switch の接続が切れ、session が同じ Switch へ再接続を始める (session は切断を検知するたびに接続の
-    /// 番号を進める)。
+    /// 今の session と Switch の接続が切れる。session は切断を検知すると終わる。
     pub fn lose_connection(&self) {
-        self.update_session(|state| {
-            state.phase = SessionPhase::Reconnecting;
-            state.connection += 1;
-        });
+        self.update_session(|state| state.phase = SessionPhase::Disconnected);
     }
 
     /// 今の session が、Switch からの接続の待ち受けに移る (再接続に失敗すると待ち受ける)。
@@ -375,6 +371,11 @@ impl Bluetooth for Switches {
         if let Some(device) = self.world().devices.get_mut(&address) {
             device.connected = false;
         }
+        Ok(())
+    }
+
+    /// 偽のアダプタは止まらないので、リセットしても状態は変わらない。
+    fn reset_adapter(&self, _adapter: &Adapter) -> Result<(), AdapterUnavailableError> {
         Ok(())
     }
 

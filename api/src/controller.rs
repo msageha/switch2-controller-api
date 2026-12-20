@@ -26,8 +26,7 @@ use crate::systemd::Notifier;
 
 /// こちらからの再接続は L2CAP の 2 本を順に張り、kernel は応答の無い L2CAP の接続を 40 秒で打ち切る (L2CAP_CONN_TIMEOUT)。
 /// 接続した後に Switch が handshake をしないときの待ちには期限が無い。1 回分 (2 本分) より長く reconnecting が続いたら、
-/// 止まったものとして controller を作り直す。切断の後の session は再接続を最大 2 回試すので、2 回目の途中で作り直すことが
-/// あるが、作り直した controller が再接続か待ち受けを続ける
+/// 止まったものとして controller を作り直す
 const RECONNECTING_TIMEOUT: Duration = Duration::from_secs(90);
 /// こちらが接続を切った直後にこちらから接続すると、Switch は central になる role switch に失敗し、接続を切る。接続は API が
 /// 切るほか、kernel も session が終わった後に切る (起動し直す前の API の controller を含む) ので、切った時刻は分からない。
@@ -38,15 +37,21 @@ const DELAY_AFTER_DISCONNECT: Duration = Duration::from_secs(2);
 const MAX_PENDING_INPUT_CYCLES: u64 = 60 * CYCLES_PER_SECOND as u64;
 /// session が作り始め (initializing) を抜けるのを見る間隔
 const SESSION_START_POLL: Duration = Duration::from_millis(33);
+/// 再接続の対象とこの時間つながらなければ、アダプタが不調になったものとして USB でリセットする。Switch がスリープ
+/// している間もつながらないので、続けてつながらない間は、リセットの間隔を倍にして [`MAX_ADAPTER_RESET_DELAY`] まで延ばす
+const ADAPTER_RESET_DELAY: Duration = Duration::from_mins(10);
+const MAX_ADAPTER_RESET_DELAY: Duration = Duration::from_hours(3);
 
 /// Switch との接続の状態。
 ///
 /// - disconnected: controller が無い (再接続の対象が無い、mode が stopped、作るのに失敗した後、起動の直後の最初の確認の前)
+///   か、Switch との接続が切れて controller が止まった (Switch のスリープ等)。mode が pairing か、reconnect で再接続の対象が
+///   あれば、RETRY_INTERVAL 秒以内に controller を作り直す
 /// - initializing: controller を作っている (前の controller を止めてから、アダプタを設定し終えるまで)
 /// - connecting: Switch からの接続 (ペアリング・再接続) を待ち受けている。接続してきた Switch との初期化の間も含む
 /// - reconnecting: こちらから Switch へ接続している。接続した後、Switch が handshake で player 番号を決めるまでを含む
 /// - connected: 再接続の対象の Switch に接続し、Switch が player 番号を決めた。入力を受け付ける
-/// - crashed: controller が止まった。mode が pairing か、再接続の対象があれば、RETRY_INTERVAL 秒以内に作り直す
+/// - crashed: controller が失敗で止まった (理由は error)。mode が pairing か、再接続の対象があれば、RETRY_INTERVAL 秒以内に作り直す
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, ToSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum ConnectionState {
@@ -185,12 +190,17 @@ struct State {
     /// 試すと通ることがあるので、失敗の直後は作り直す間隔の下限から試し直し、続けて失敗するたびに倍にして retry_interval まで
     /// 延ばす
     reconnect_retry_interval: Duration,
+    /// 再接続の対象とつながっていない状態 (mode が reconnect のときだけ数える) を見始めた時刻か、最後にアダプタをリセット
+    /// した時刻
+    unreachable_since: Option<Duration>,
+    /// unreachable_since からアダプタをリセットするまでの時間
+    adapter_reset_delay: Duration,
     error: Option<String>,
-    /// 送った順の、完了を確かめていない入力と、それを送った接続 (controller の番号と接続の番号)。session は切断と作り直しで
-    /// 積んだ入力を捨てる
+    /// 送った順の、完了を確かめていない入力と、それを送った controller の番号。controller は Switch との 1 回の接続の間だけ
+    /// 続き、作り直すと積んだ入力は捨てられる
     pending_inputs: VecDeque<PendingInput>,
-    pending_connection: Option<(u64, u64)>,
-    /// input_epoch に含める値。controller の番号と接続の番号は API を起動し直すと 0 から数え直すので、起動ごとに変わる値も
+    pending_controller: Option<u64>,
+    /// input_epoch に含める値。controller の番号は API を起動し直すと 0 から数え直すので、起動ごとに変わる値も
     /// 含める。clear_input の回数は、止めた前に作った入力を見分けるため
     boot_id: String,
     input_clears: u64,
@@ -262,9 +272,11 @@ impl Controller {
             retry_interval,
             next_retry: Duration::ZERO,
             reconnect_retry_interval: MIN_RETRY_INTERVAL,
+            unreachable_since: None,
+            adapter_reset_delay: ADAPTER_RESET_DELAY,
             error: None,
             pending_inputs: VecDeque::new(),
-            pending_connection: None,
+            pending_controller: None,
             boot_id: format!("{:032x}", rand::rng().random::<u128>()),
             input_clears: 0,
             observed: (None, ConnectionState::Disconnected),
@@ -400,6 +412,12 @@ impl Controller {
             let mut state = lock(&self.state);
             // 接続し直すよう頼まれたときは、それまでに失敗が続いていても、失敗の直後から早く試し直す
             state.reconnect_retry_interval = MIN_RETRY_INTERVAL;
+            // アダプタのリセットの間隔がスリープの間に延びていれば、頼まれたときから最初の間隔で数え直す。延びていないときに
+            // 数え直すと、短い間隔で頼み続ける client の間、リセットが起きない
+            if state.adapter_reset_delay > ADAPTER_RESET_DELAY {
+                state.unreachable_since = None;
+                state.adapter_reset_delay = ADAPTER_RESET_DELAY;
+            }
             // 止めるまでにペアリングを終えた。その接続は止めたので、問い合わせ直して失敗で断ることはせず、ペアリングで決まった
             // 対象へ、見張りにすぐ接続させる
             if paired_meanwhile(&state) {
@@ -454,10 +472,7 @@ impl Controller {
             return Ok(None);
         };
         let id = new_input_id();
-        state.send(SessionCommand::Clear {
-            id: id.clone(),
-            connection: connected.state.connection,
-        });
+        state.send(SessionCommand::Clear { id: id.clone() });
         // session は、捨てた入力の代わりに入力を離す macro を clear と同じ ID で積む
         state.pending_inputs.clear();
         state.pending_inputs.push_back(PendingInput {
@@ -465,7 +480,7 @@ impl Controller {
             cycles: Macro::release().cycles(),
             sent_at: self.clock.now(),
         });
-        state.pending_connection = Some((connected.index, connected.state.connection));
+        state.pending_controller = Some(connected.index);
         state.input_clears += 1;
         Ok(Some(state.input_epoch(&connected)))
     }
@@ -553,11 +568,7 @@ impl Controller {
         }
         let id = new_input_id();
         let cycles = input.cycles();
-        state.send(SessionCommand::Input {
-            id: id.clone(),
-            connection: snapshot.state.connection,
-            input,
-        });
+        state.send(SessionCommand::Input { id: id.clone(), input });
         state.pending_inputs.push_back(PendingInput {
             id: id.clone(),
             cycles,
@@ -782,7 +793,58 @@ impl Controller {
         if connection_state == ConnectionState::Connected {
             return Ok(());
         }
+        if self.reset_unresponsive_adapter(snapshot.as_ref(), now) {
+            return Ok(());
+        }
         self.retry_connection(snapshot.as_ref(), connection_state, now)
+    }
+
+    /// 再接続の対象と [`State::adapter_reset_delay`] つながっていなければ、controller を外してアダプタをリセットする。
+    /// リセットしたら true (作り直しは、アダプタが現れ直すのを待ってから次の周期以降に行う)。見張りが `snapshot` を見た後に
+    /// session の状態が変わった (Switch が接続した等) ときと、待ち受けに接続した Switch と handshake をしている間は、
+    /// 始まった接続を切らないよう、次の周期に延ばす。
+    fn reset_unresponsive_adapter(&self, snapshot: Option<&Snapshot>, now: Duration) -> bool {
+        let (adapter, previous) = {
+            let mut state = lock(&self.state);
+            if state.mode != ConnectionMode::Reconnect || state.switch_address.is_none() {
+                state.unreachable_since = None;
+                state.adapter_reset_delay = ADAPTER_RESET_DELAY;
+                return false;
+            }
+            let since = *state.unreachable_since.get_or_insert(now);
+            let Some(adapter) = state.adapter.clone() else {
+                return false;
+            };
+            if now.saturating_sub(since) < state.adapter_reset_delay
+                || state.refresh().0.as_ref() != snapshot
+                || snapshot.is_some_and(|snapshot| snapshot.state.phase == SessionPhase::Handshaking)
+            {
+                return false;
+            }
+            let next_delay = state.adapter_reset_delay.saturating_mul(2).min(MAX_ADAPTER_RESET_DELAY);
+            warn!(
+                "the Switch has not connected; resetting the Bluetooth adapter {} (the next reset waits {} minutes)",
+                adapter.path,
+                next_delay.as_secs() / 60,
+            );
+            state.unreachable_since = Some(now);
+            state.adapter_reset_delay = next_delay;
+            // リセットで消えるアダプタの socket を、controller に持たせたままにしない。session の thread は lock の外で進むので、
+            // 確かめた直後に Switch が接続し始めると、その接続も切る (次の周期から再接続を続ける)
+            (adapter, state.session.take())
+        };
+        self.stop_session(previous);
+        let result = self.bluetooth.reset_adapter(&adapter);
+        let mut state = lock(&self.state);
+        if let Err(error) = result {
+            warn!("{error}");
+            state.error = Some(error.to_string());
+        }
+        // アダプタが現れ直す (数秒) のを待ってから作り直し、こちらからの再接続は短い間隔から試す。session の停止に時間が
+        // かかりうるので、リセットを終えた時刻から数える
+        state.next_retry = self.clock.now().saturating_add(MIN_RETRY_INTERVAL);
+        state.reconnect_retry_interval = MIN_RETRY_INTERVAL;
+        true
     }
 
     fn retry_connection(
@@ -871,8 +933,8 @@ impl Controller {
 impl State {
     /// 今の controller の session の状態の写しと接続の状態を返し、接続の結果を再接続の対象・mode・error に写す。
     ///
-    /// 状態・接続先・接続の番号は、別々に読むと間に切断と再接続が挟まりうるので、1 回で読んだ写しから決める。state の lock
-    /// を持つどの入口もこれで読むので、watcher の周期を待たずに、応答と入力の判断が同じ写しにそろう。
+    /// 状態・接続先・controller の番号は、別々に読むと間に切断と controller の作り直しが挟まりうるので、1 回で読んだ写しから
+    /// 決める。state の lock を持つどの入口もこれで読むので、watcher の周期を待たずに、応答と入力の判断が同じ写しにそろう。
     fn refresh(&mut self) -> (Option<Snapshot>, ConnectionState) {
         let Some((index, session)) = &self.session else {
             let connection_state = if self.attaching {
@@ -907,6 +969,8 @@ impl State {
             (_, ConnectionState::Connected) => {
                 self.error = None;
                 self.reconnect_retry_interval = MIN_RETRY_INTERVAL;
+                self.unreachable_since = None;
+                self.adapter_reset_delay = ADAPTER_RESET_DELAY;
             }
             (SessionPhase::Crashed(error), _) => self.error = Some(error.clone()),
             _ => {}
@@ -917,10 +981,7 @@ impl State {
     /// 接続している `snapshot` の input_epoch。接続が替わったとき (同じ Switch への再接続と API の起動し直しを含む) と、
     /// 入力を止めたときに変わる。
     fn input_epoch(&self, snapshot: &Snapshot) -> String {
-        format!(
-            "{}-{}-{}-{}",
-            self.boot_id, snapshot.index, snapshot.state.connection, self.input_clears
-        )
+        format!("{}-{}-{}", self.boot_id, snapshot.index, self.input_clears)
     }
 
     /// 完了した入力と前の接続に送った入力を外し、実行を待つ入力 (実行中の入力の残りを含む) の周期の数の見込みを返す。
@@ -928,10 +989,9 @@ impl State {
     /// 見込みは、session が報告した完了で確かめる。経過した時間だけで減らすと、session が遅れた分 (CPU の不足、長い macro
     /// の展開) が見込みに入らず、実際に溜まる入力が上限を超えていく。
     fn settle_pending_inputs(&mut self, snapshot: &Snapshot, now: Duration) -> u64 {
-        let connection = (snapshot.index, snapshot.state.connection);
-        if self.pending_connection != Some(connection) {
+        if self.pending_controller != Some(snapshot.index) {
             self.pending_inputs.clear();
-            self.pending_connection = Some(connection);
+            self.pending_controller = Some(snapshot.index);
         }
         let mut finished_at = Duration::ZERO;
         if let Some((finished_id, at)) = &snapshot.state.finished_input {
@@ -991,6 +1051,7 @@ fn connection_state(session: &SessionState) -> ConnectionState {
         // こちらから再接続すると、session は決まるのを待たずに connected にする
         SessionPhase::Connected if session.player.is_none() => ConnectionState::Reconnecting,
         SessionPhase::Connected => ConnectionState::Connected,
+        SessionPhase::Disconnected => ConnectionState::Disconnected,
         SessionPhase::Crashed(_) => ConnectionState::Crashed,
     }
 }

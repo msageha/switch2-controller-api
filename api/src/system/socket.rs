@@ -210,6 +210,24 @@ impl L2capSocket {
         Ok(())
     }
 
+    /// 送信の buffer を kernel の下限 (数 packet 分) まで小さくする。既定の大きさでは、Switch に送り切れない report が
+    /// 溜まっても send が WouldBlock を返さず、後から積む入力が溜まった分だけ遅れて届く。
+    pub fn minimize_send_buffer(&self) -> io::Result<()> {
+        // kernel は下限より小さい値を下限に切り上げる
+        let size: libc::c_int = 0;
+        // SAFETY: size は int の領域で、長さを正しく渡す
+        check(unsafe {
+            libc::setsockopt(
+                self.0.as_raw_fd(),
+                libc::SOL_SOCKET,
+                libc::SO_SNDBUF,
+                (&raw const size).cast(),
+                socklen::<libc::c_int>(),
+            )
+        })?;
+        Ok(())
+    }
+
     /// 届いている packet を 1 つ読む。届いていなければ None。
     pub fn try_recv(&self, buffer: &mut [u8]) -> io::Result<Option<usize>> {
         // SAFETY: buffer は書き込める領域とその長さ

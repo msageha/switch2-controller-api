@@ -236,7 +236,9 @@ pub enum SessionPhase {
     Reconnecting,
     /// Switch と接続している
     Connected,
-    /// session が終わった。理由を持つ
+    /// Switch との接続が切れて session が終わった (Switch のスリープ等)
+    Disconnected,
+    /// session が失敗で終わった。理由を持つ
     Crashed(String),
 }
 
@@ -244,8 +246,6 @@ pub enum SessionPhase {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SessionState {
     pub phase: SessionPhase,
-    /// 接続の番号。切断を検知するたびに 1 進む
-    pub connection: u64,
     /// Switch が割り当てた player 番号 (1〜4)。接続している間だけ更新する
     pub player: Option<u8>,
     /// 待ち受けで最初に接続を受けた Switch
@@ -259,7 +259,6 @@ impl SessionState {
     pub fn initializing() -> Self {
         Self {
             phase: SessionPhase::Initializing,
-            connection: 0,
             player: None,
             first_connection: None,
             finished_input: None,
@@ -288,14 +287,14 @@ impl SessionTarget {
     }
 }
 
-/// session に送る命令。どれも、命令を作ったときの接続の番号を持ち、session は番号の違う命令を捨てる (切断の前に作った
-/// 入力を、再接続の後に実行しない)。
+/// session に送る命令。session は Switch との 1 回の接続の間だけ続くので、切断の前に作った命令は再接続の後の session に
+/// 届かない。
 #[derive(Clone, Debug)]
 pub enum SessionCommand {
     /// 入力の列に積む
-    Input { id: String, connection: u64, input: Macro },
+    Input { id: String, input: Macro },
     /// 実行中と待ち行列の入力を捨て、押している入力を離す。離した状態で待つ入力を `id` で積む
-    Clear { id: String, connection: u64 },
+    Clear { id: String },
 }
 
 /// Switch と HID で話す controller の session。
@@ -355,6 +354,14 @@ pub trait Bluetooth: Send + Sync {
     ///
     /// 受け取るのに要る権限 (CAP_NET_ADMIN) が無いか、kernel の socket を開けない。
     fn link_key_events(&self) -> io::Result<Box<dyn LinkKeyEvents>>;
+
+    /// `adapter` を USB でリセットし、アダプタに firmware を読み込み直させる。アダプタは一度消えてから現れ直し、kernel の
+    /// 番号 (hciN) と BlueZ の path は変わりうる。
+    ///
+    /// # Errors
+    ///
+    /// アダプタが USB の機器でないか、リセットする権限が無い (USB の device node に書き込めない)。
+    fn reset_adapter(&self, adapter: &Adapter) -> Result<(), AdapterUnavailableError>;
 
     /// `adapter` で、`target` に接続する Pro Controller の session を始める。session は initializing から始まる。
     ///

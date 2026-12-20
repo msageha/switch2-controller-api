@@ -144,7 +144,7 @@ fn waiting_input_is_counted_down_as_it_runs() {
     let before = client.status()["pending_input_seconds"].as_f64().expect("a number");
     api.switches.advance(20);
     let after = client.status()["pending_input_seconds"].as_f64().expect("a number");
-    // 入力は約 7.6 ms の周期で進むので、経過は周期の単位で数える
+    // 入力は約 8.3 ms の周期で進むので、経過は周期の単位で数える
     assert!((before - after - 20.0).abs() <= 0.01, "{before} -> {after}");
 }
 
@@ -251,7 +251,10 @@ fn input_made_before_the_switch_reconnects_returns_409() {
     let client = api.start_connected();
     let before = client.status()["input_epoch"].clone();
     api.switches.lose_connection();
+    api.switches.advance(RETRY_INTERVAL);
+    wait_until(|| client.status()["state"] == "connecting");
     api.switches.connect(PAIRED_SWITCH);
+    wait_until(|| client.status()["state"] == "connected");
     let after = client.status()["input_epoch"].clone();
     let response = client.post_json("/api/press", &json!({"buttons": ["a"], "input_epoch": before}));
     assert!(!after.is_null() && after != before);
