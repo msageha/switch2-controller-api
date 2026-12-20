@@ -374,6 +374,10 @@ impl Bluetooth for Switches {
         Ok(())
     }
 
+    fn check_adapter_reset(&self, _adapter: &Adapter) -> Result<(), AdapterUnavailableError> {
+        Ok(())
+    }
+
     /// 偽のアダプタは止まらないので、リセットしても状態は変わらない。
     fn reset_adapter(&self, _adapter: &Adapter) -> Result<(), AdapterUnavailableError> {
         Ok(())

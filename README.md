@@ -20,7 +20,7 @@ flowchart LR
 
 - x86_64 か arm64 (64-bit) の Debian 13 と、Bluetooth Classic (BR/EDR) に対応したアダプタ 1 つ。deploy は x86_64 と arm64 向けの実行ファイルだけを作るので、32-bit の ARM では動きません。BLE は使いません。アダプタが複数あると、API は BlueZ の path の順で最初のアダプタ (通常は `hci0`) を使います。ホストの起動や抜き差しで `hci` の番号が入れ替わると、ペアリングしたアダプタと食い違います。
 - input plugin が HID の L2CAP の PSM を先に取らないよう、BlueZ の plugin をすべて外して bluetoothd を動かすので、ほかの Bluetooth 機器 (キーボード等) と同じホストでは使えません。専用の VM などで動かします。API は再接続の対象の link key を持っていれば、controller を作るたびに、kernel が持つアダプタの link key をその key だけに置き換えるので、BlueZ が key を保存したほかの機器は、bluetoothd が起動し直すまで認証できません (「接続」)。
-- アダプタは USB で、device class が Bluetooth (class 0xE0・subclass 0x01・protocol 0x01) のものを使います。firmware が止まったアダプタを API が USB でリセットする (「接続」) のに、deploy の udev rule がこの class の機器の device node を service の group に許すためです。ほかの class のアダプタでも動きますが、リセットは権限が無く失敗し、journal と `/api/status` の `error` に理由を残します。
+- アダプタは USB で、device class が Bluetooth (class 0xE0・subclass 0x01・protocol 0x01) のものを使います。firmware が止まったアダプタを API が USB でリセットする (「接続」) のに、deploy の udev rule がこの class の機器の device node を service の group に許すためです。ほかの class のアダプタや USB でないアダプタでも動きますが、リセットはできず、待ち受けと再接続を止めずに、journal と `/api/status` の `error` に理由を残します。
 - アダプタの firmware はホストに入れておきます。deploy は入れません。たとえば Realtek のアダプタは、Debian の `firmware-realtek` (apt の `non-free-firmware`) が要ります。
 - LXC などネットワーク名前空間を分けたコンテナでは動きません。カーネルは Bluetooth のソケットをホストのネットワーク名前空間でしか作らせないためです。
 

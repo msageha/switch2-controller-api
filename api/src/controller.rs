@@ -190,8 +190,8 @@ struct State {
     /// 試すと通ることがあるので、失敗の直後は作り直す間隔の下限から試し直し、続けて失敗するたびに倍にして retry_interval まで
     /// 延ばす
     reconnect_retry_interval: Duration,
-    /// 再接続の対象とつながっていない状態 (mode が reconnect のときだけ数える) を見始めた時刻か、最後にアダプタをリセット
-    /// した時刻
+    /// 再接続の対象とつながっていない状態 (mode が reconnect のときだけ数える) を見始めた時刻か、最後にアダプタのリセットを
+    /// 試した (リセットできないと確かめた場合を含む) 時刻
     unreachable_since: Option<Duration>,
     /// unreachable_since からアダプタをリセットするまでの時間
     adapter_reset_delay: Duration,
@@ -802,9 +802,10 @@ impl Controller {
     /// 再接続の対象と [`State::adapter_reset_delay`] つながっていなければ、controller を外してアダプタをリセットする。
     /// リセットしたら true (作り直しは、アダプタが現れ直すのを待ってから次の周期以降に行う)。見張りが `snapshot` を見た後に
     /// session の状態が変わった (Switch が接続した等) ときと、待ち受けに接続した Switch と handshake をしている間は、
-    /// 始まった接続を切らないよう、次の周期に延ばす。
+    /// 始まった接続を切らないよう、次の周期に延ばす。リセットできないアダプタ (USB でない、device node に書き込めない) では、
+    /// controller を外さずに、理由を error に残して次のリセットの時刻まで待つ。
     fn reset_unresponsive_adapter(&self, snapshot: Option<&Snapshot>, now: Duration) -> bool {
-        let (adapter, previous) = {
+        let adapter = {
             let mut state = lock(&self.state);
             if state.mode != ConnectionMode::Reconnect || state.switch_address.is_none() {
                 state.unreachable_since = None;
@@ -816,22 +817,37 @@ impl Controller {
                 return false;
             };
             if now.saturating_sub(since) < state.adapter_reset_delay
-                || state.refresh().0.as_ref() != snapshot
                 || snapshot.is_some_and(|snapshot| snapshot.state.phase == SessionPhase::Handshaking)
             {
                 return false;
             }
+            adapter
+        };
+        let resettable = self.bluetooth.check_adapter_reset(&adapter);
+        let previous = {
+            let mut state = lock(&self.state);
+            if state.refresh().0.as_ref() != snapshot {
+                return false;
+            }
             let next_delay = state.adapter_reset_delay.saturating_mul(2).min(MAX_ADAPTER_RESET_DELAY);
+            state.unreachable_since = Some(now);
+            state.adapter_reset_delay = next_delay;
+            if let Err(error) = resettable {
+                warn!(
+                    "the Switch has not connected, and {error} (trying again in {} minutes)",
+                    next_delay.as_secs() / 60
+                );
+                state.error = Some(error.to_string());
+                return false;
+            }
             warn!(
                 "the Switch has not connected; resetting the Bluetooth adapter {} (the next reset waits {} minutes)",
                 adapter.path,
                 next_delay.as_secs() / 60,
             );
-            state.unreachable_since = Some(now);
-            state.adapter_reset_delay = next_delay;
             // リセットで消えるアダプタの socket を、controller に持たせたままにしない。session の thread は lock の外で進むので、
             // 確かめた直後に Switch が接続し始めると、その接続も切る (次の周期から再接続を続ける)
-            (adapter, state.session.take())
+            state.session.take()
         };
         self.stop_session(previous);
         let result = self.bluetooth.reset_adapter(&adapter);

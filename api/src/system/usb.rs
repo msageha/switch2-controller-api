@@ -3,7 +3,7 @@
 //! アダプタは、kernel にも bluetoothd にも誤りを出さないまま Switch と接続できなくなることがあり、bluetoothd の起動し直しでは
 //! 直らない。USB のリセットで kernel がアダプタを接続し直すと、driver が firmware を読み込み直して直る。
 
-use std::fs::{self, OpenOptions};
+use std::fs::{self, File, OpenOptions};
 use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 
@@ -12,26 +12,36 @@ use crate::errors::AdapterUnavailableError;
 /// USBDEVFS_RESET: _IO('U', 20) (Linux の include/uapi/linux/usbdevice_fs.h)
 const USBDEVFS_RESET: libc::Ioctl = 0x5514;
 
+/// kernel の `adapter_index` (hciN の N) のアダプタを、[`reset_adapter`] でリセットできるかを、リセットせずに確かめる。
+pub fn check_adapter_reset(adapter_index: u16) -> Result<(), AdapterUnavailableError> {
+    open_device(adapter_index).map(drop)
+}
+
 /// kernel の `adapter_index` (hciN の N) のアダプタを USB でリセットする。
-///
-/// device node (`/dev/bus/usb/<bus>/<device>`) に書き込める必要がある (deploy の udev rule が service の group に許す)。
 pub fn reset_adapter(adapter_index: u16) -> Result<(), AdapterUnavailableError> {
-    let node = device_node(adapter_index)?;
-    let fail = |reason: &dyn std::fmt::Display| {
-        AdapterUnavailableError(format!(
-            "cannot reset the Bluetooth adapter at {}: {reason}",
-            node.display()
-        ))
-    };
-    let device = OpenOptions::new()
-        .write(true)
-        .open(&node)
-        .map_err(|error| fail(&error))?;
+    let (device, node) = open_device(adapter_index)?;
     // SAFETY: USBDEVFS_RESET は引数を取らず、開いた device node の fd に対して呼ぶ
     if unsafe { libc::ioctl(device.as_raw_fd(), USBDEVFS_RESET) } < 0 {
-        return Err(fail(&std::io::Error::last_os_error()));
+        return Err(AdapterUnavailableError(format!(
+            "cannot reset the Bluetooth adapter at {}: {}",
+            node.display(),
+            std::io::Error::last_os_error()
+        )));
     }
     Ok(())
+}
+
+/// hciN の USB の機器の device node (`/dev/bus/usb/<bus>/<device>`) を、リセットに要る書き込みで開く。書き込みは deploy の
+/// udev rule が service の group に許す。
+fn open_device(adapter_index: u16) -> Result<(File, PathBuf), AdapterUnavailableError> {
+    let node = device_node(adapter_index)?;
+    let device = OpenOptions::new().write(true).open(&node).map_err(|error| {
+        AdapterUnavailableError(format!(
+            "cannot reset the Bluetooth adapter at {}: {error}",
+            node.display()
+        ))
+    })?;
+    Ok((device, node))
 }
 
 /// hciN の USB の機器の device node。hciN の device は USB の interface なので、その親の機器の bus と device の番号から
