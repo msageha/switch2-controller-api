@@ -47,6 +47,13 @@ pub(crate) fn render(state: ConnectionState, mode: ConnectionMode, counts: &Conn
         "controller が失敗で止まった (state が crashed になった) 数",
         [(String::new(), counts.crashes)],
     );
+    write_metric(
+        &mut text,
+        "switch2_controller_adapter_unavailable_total",
+        "counter",
+        "API が接続を保つ処理で、Bluetooth アダプタを使えなかった (bluetoothd が応答しない・アダプタが無い等) 数",
+        [(String::new(), counts.adapter_unavailable)],
+    );
     text
 }
 

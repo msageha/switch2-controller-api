@@ -219,11 +219,12 @@
         "tags": [
           "system"
         ],
-        "summary": "接続の状態と、再接続の試行・アダプタのリセット・controller の失敗の回数を、Prometheus の text format で返す。",
+        "summary": "接続の状態と、再接続の試行・アダプタのリセット・失敗の回数を、Prometheus の text format で返す。",
         "description": "回数は API が起動してから数えたもの。",
         "operationId": "metrics",
         "responses": {
           "200": {
+            "description": "text format 0.0.4 のメトリクス",
             "content": {
               "text/plain; version=0.0.4; charset=utf-8": {
                 "schema": {

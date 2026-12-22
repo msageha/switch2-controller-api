@@ -52,14 +52,19 @@ pub(crate) async fn health() -> Json<HealthResponse> {
     Json(HealthResponse { status: "ok" })
 }
 
-/// 接続の状態と、再接続の試行・アダプタのリセット・controller の失敗の回数を、Prometheus の text format で返す。
+/// 接続の状態と、再接続の試行・アダプタのリセット・失敗の回数を、Prometheus の text format で返す。
 ///
 /// 回数は API が起動してから数えたもの。
 #[utoipa::path(
     get,
     path = "/api/metrics",
     tag = "system",
-    responses((status = 200, body = String, content_type = metrics::CONTENT_TYPE))
+    responses((
+        status = 200,
+        body = String,
+        content_type = metrics::CONTENT_TYPE,
+        description = "text format 0.0.4 のメトリクス"
+    ))
 )]
 pub(crate) async fn metrics(State(controller): State<Arc<Controller>>) -> impl IntoResponse {
     let (state, mode, counts) = blocking(&controller, Controller::metrics).await;

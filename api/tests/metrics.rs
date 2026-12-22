@@ -1,4 +1,4 @@
-//! Prometheus のメトリクス (README「メトリクス」): 接続の状態と、再接続の試行・アダプタのリセット・controller の失敗の回数。
+//! Prometheus のメトリクス (README「メトリクス」): 接続の状態と、再接続の試行・アダプタのリセット・失敗の回数。
 
 mod support;
 
@@ -11,6 +11,7 @@ use support::{
 
 const ADAPTER_RESETS: &str = "switch2_controller_adapter_resets_total";
 const CRASHES: &str = "switch2_controller_crashes_total";
+const ADAPTER_UNAVAILABLE: &str = "switch2_controller_adapter_unavailable_total";
 
 /// `/api/metrics` の値。key は、text format に書かれたままの、メトリクスの名前と label。
 fn samples(client: &Client) -> BTreeMap<String, u64> {
@@ -91,6 +92,7 @@ fn every_series_is_returned_in_the_text_format_before_anything_is_counted() {
         ("switch2_controller_reconnect_attempts_total{result=\"stopped\"}", 0),
         (ADAPTER_RESETS, 0),
         (CRASHES, 0),
+        (ADAPTER_UNAVAILABLE, 0),
     ];
     assert_eq!(samples(&client), counts(&expected));
 
@@ -106,6 +108,7 @@ fn every_series_is_returned_in_the_text_format_before_anything_is_counted() {
         ("switch2_controller_reconnect_attempts_total", "counter"),
         (ADAPTER_RESETS, "counter"),
         (CRASHES, "counter"),
+        (ADAPTER_UNAVAILABLE, "counter"),
     ] {
         let kind = format!("# TYPE {name} {kind}");
         assert!(body.lines().any(|line| line == kind), "{kind}");

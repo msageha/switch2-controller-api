@@ -64,7 +64,7 @@ pub enum ConnectionState {
 }
 
 impl ConnectionState {
-    pub const ALL: [Self; 6] = [
+    pub(crate) const ALL: [Self; 6] = [
         Self::Disconnected,
         Self::Initializing,
         Self::Connecting,
@@ -104,10 +104,10 @@ pub enum ConnectionMode {
 }
 
 impl ConnectionMode {
-    pub const ALL: [Self; 3] = [Self::Reconnect, Self::Pairing, Self::Stopped];
+    pub(crate) const ALL: [Self; 3] = [Self::Reconnect, Self::Pairing, Self::Stopped];
 
     /// API の応答に書く名前。
-    pub fn as_str(self) -> &'static str {
+    pub(crate) fn as_str(self) -> &'static str {
         match self {
             Self::Reconnect => "reconnect",
             Self::Pairing => "pairing",
@@ -118,7 +118,7 @@ impl ConnectionMode {
 
 /// こちらから Switch へ再接続した 1 回の試行の結果。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum ReconnectResult {
+pub(crate) enum ReconnectResult {
     /// Switch が player 番号を決めた (state が connected になった)
     Connected,
     /// Switch が接続を受けた後、player 番号を決める前に失敗した
@@ -134,7 +134,7 @@ pub enum ReconnectResult {
 }
 
 impl ReconnectResult {
-    pub const ALL: [Self; 6] = [
+    pub(crate) const ALL: [Self; 6] = [
         Self::Connected,
         Self::Dropped,
         Self::NotAccepted,
@@ -144,7 +144,7 @@ impl ReconnectResult {
     ];
 
     /// メトリクスの label と journal に書く名前。
-    pub fn as_str(self) -> &'static str {
+    pub(crate) fn as_str(self) -> &'static str {
         match self {
             Self::Connected => "connected",
             Self::Dropped => "dropped",
@@ -158,13 +158,15 @@ impl ReconnectResult {
 
 /// [`Controller`] を作ってから数えた回数。
 #[derive(Clone, Debug, Default)]
-pub struct ConnectionCounts {
+pub(crate) struct ConnectionCounts {
     /// こちらからの再接続の試行の、結果ごとの数。1 回も無い結果は含まない
-    pub reconnect_attempts: HashMap<ReconnectResult, u64>,
+    pub(crate) reconnect_attempts: HashMap<ReconnectResult, u64>,
     /// アダプタを USB でリセットしようとした数 (リセットに失敗したものを含む)
-    pub adapter_resets: u64,
+    pub(crate) adapter_resets: u64,
     /// controller が失敗で止まった (state が crashed になった) 数
-    pub crashes: u64,
+    pub(crate) crashes: u64,
+    /// 見張りがアダプタを使えなかった数 (/api/reconnect 等の操作で使えなかったものは含まない)
+    pub(crate) adapter_unavailable: u64,
 }
 
 #[derive(Clone, Debug, Serialize, ToSchema)]
@@ -626,7 +628,7 @@ impl Controller {
 
     /// 接続の状態と mode と、数えた回数。[`Controller::status`] と違い bluetoothd に問い合わせないので、bluetoothd が
     /// 応答しないときも待たない。
-    pub fn metrics(&self) -> (ConnectionState, ConnectionMode, ConnectionCounts) {
+    pub(crate) fn metrics(&self) -> (ConnectionState, ConnectionMode, ConnectionCounts) {
         let mut state = lock(&self.state);
         let (_, connection_state) = state.refresh();
         (connection_state, state.mode, state.counts.clone())
@@ -857,7 +859,10 @@ impl Controller {
                 Ok(Ok(true)) => {}
                 Ok(Ok(false)) => return,
                 // 次に試すのは RETRY_INTERVAL の後
-                Ok(Err(error)) => warn!("cannot connect to the Switch: {error}"),
+                Ok(Err(error)) => {
+                    warn!("cannot connect to the Switch: {error}");
+                    lock(&self.state).counts.adapter_unavailable += 1;
+                }
                 // 想定外の失敗の後は状態が壊れていて、自動の再接続を続けられない。非 0 で終了し、systemd に API ごと
                 // 起動し直させる (unit の Restart=on-failure)
                 Err(_) => fatal("the controller watcher failed"),
@@ -1082,7 +1087,7 @@ impl Controller {
 }
 
 impl State {
-    /// 今の controller の session の状態の写しと接続の状態を返し、接続の結果を再接続の対象・mode・error に写す。
+    /// 今の controller の session の状態の写しと接続の状態を返し、接続の結果を再接続の対象・mode・error と、数えた回数に写す。
     ///
     /// 状態・接続先・controller の番号は、別々に読むと間に切断と controller の作り直しが挟まりうるので、1 回で読んだ写しから
     /// 決める。state の lock を持つどの入口もこれで読むので、watcher の周期を待たずに、応答と入力の判断が同じ写しにそろう。
