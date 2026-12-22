@@ -126,21 +126,24 @@ scrape_configs:
       - targets: ["<host>:8000"]
 ```
 
-| メトリクス                                            | 型      | 内容                                                                                                                                                           |
-| ----------------------------------------------------- | ------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `switch2_controller_state{state}`                     | gauge   | 接続の状態 (`/api/status` の `state`)。`state` の値ごとに series があり、今の状態だけが `1`                                                                    |
-| `switch2_controller_mode{mode}`                       | gauge   | 保とうとする接続 (`/api/status` の `mode`)。`mode` の値ごとに series があり、今の `mode` だけが `1`                                                            |
-| `switch2_controller_reconnect_attempts_total{result}` | counter | こちらから Switch へ再接続した試行の数。`result` は試行の結果 (下表)                                                                                           |
-| `switch2_controller_adapter_resets_total`             | counter | Switch とつながらないので、アダプタを USB でリセットしようとした数 (journal の `resetting the Bluetooth adapter` と同じ時点で数え、リセットに失敗しても数える) |
-| `switch2_controller_crashes_total`                    | counter | controller が失敗で止まった (`state` が `crashed` になった) 数                                                                                                 |
+| メトリクス                                            | 型      | 内容                                                                                                |
+| ----------------------------------------------------- | ------- | --------------------------------------------------------------------------------------------------- |
+| `switch2_controller_state{state}`                     | gauge   | 接続の状態 (`/api/status` の `state`)。`state` の値ごとに series があり、今の状態だけが `1`         |
+| `switch2_controller_mode{mode}`                       | gauge   | 保とうとする接続 (`/api/status` の `mode`)。`mode` の値ごとに series があり、今の `mode` だけが `1` |
+| `switch2_controller_reconnect_attempts_total{result}` | counter | こちらから Switch へ再接続した試行の数。各試行を、下表の `result` のどれか 1 つに数える             |
+| `switch2_controller_adapter_resets_total`             | counter | Switch とつながらないので、アダプタを USB でリセットしようとした数 (リセットに失敗しても数える)     |
+| `switch2_controller_crashes_total`                    | counter | controller が失敗で止まった (`state` が `crashed` になった) 数                                      |
 
-| `result`       | 試行の結果                                                                                                              |
-| -------------- | ----------------------------------------------------------------------------------------------------------------------- |
-| `connected`    | Switch が player 番号を決めた (`state` が `connected` になった)                                                         |
-| `dropped`      | Switch が接続を受けた後、player 番号を決める前に切れた (間隔を延ばさずに 10 秒で試し直す)                               |
-| `not_accepted` | Switch が接続を受けなかった (断った・応答しなかった。続くと試行の間隔を延ばす)                                          |
-| `crashed`      | controller が失敗で止まった (`switch2_controller_crashes_total` にも数える)                                             |
-| `stopped`      | 結果が出る前に API が試行を止めた (90 秒たっても終わらない、`/api/disconnect` 等の操作、アダプタのリセット、API の終了) |
+| `result`       | 試行の結果                                                                                                                  |
+| -------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| `connected`    | Switch が player 番号を決めた (`state` が `connected` になった)                                                             |
+| `dropped`      | Switch が接続を受けた後、player 番号を決める前に切れた (間隔を延ばさずに試し直す)                                           |
+| `not_accepted` | Switch が接続を受ける前に失敗した (Switch が断った・応答しない、アダプタから接続を始められない等。続くと試行の間隔を延ばす) |
+| `timed_out`    | 90 秒たっても結果が出ないので、API が止めて試し直した                                                                       |
+| `crashed`      | アダプタの設定に失敗した等で、controller が止まった (`switch2_controller_crashes_total` にも数える)                         |
+| `stopped`      | 結果が出る前に、`/api/disconnect` 等の操作かアダプタのリセットで止めた                                                      |
+
+試行の結果は journal にも `the attempt to reconnect to <address> ended: <result>` と残します。bluetoothd が応答しない・アダプタが無い等で controller を作れない間は、試行に数えません (`state` は `disconnected` のまま)。
 
 回数は API が起動してから数えたもので、API が起動し直すと 0 に戻ります (Prometheus は counter の reset として扱うので、`increase` と `rate` はそのまま使えます)。つながっていた時間の割合は `avg_over_time(switch2_controller_state{state="connected"}[1d])` のように求めます。Switch 2 のスリープ中は `disconnected` や `connecting` が続くのが正常です。
 

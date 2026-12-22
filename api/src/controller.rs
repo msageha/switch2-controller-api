@@ -20,7 +20,6 @@ use crate::bluetooth::{
 use crate::bluez::{self, BluetoothStatus};
 use crate::errors::{AdapterUnavailableError, RequestError};
 use crate::input_macro::{CYCLES_PER_SECOND, Macro};
-use crate::metrics;
 use crate::saved_target::{PairedKey, SavedMode, SavedTarget, SavedTargetFile, UnreadableTargetError};
 use crate::settings::MIN_RETRY_INTERVAL;
 use crate::systemd::Notifier;
@@ -117,6 +116,57 @@ impl ConnectionMode {
     }
 }
 
+/// こちらから Switch へ再接続した 1 回の試行の結果。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ReconnectResult {
+    /// Switch が player 番号を決めた (state が connected になった)
+    Connected,
+    /// Switch が接続を受けた後、player 番号を決める前に失敗した
+    Dropped,
+    /// Switch が接続を受ける前に失敗した
+    NotAccepted,
+    /// 結果が出ないまま [`RECONNECTING_TIMEOUT`] を過ぎたので、見張りが止めた
+    TimedOut,
+    /// controller が失敗で止まった (state が crashed になった)
+    Crashed,
+    /// 結果が出る前に、接続を変える操作かアダプタのリセットで止めた
+    Stopped,
+}
+
+impl ReconnectResult {
+    pub const ALL: [Self; 6] = [
+        Self::Connected,
+        Self::Dropped,
+        Self::NotAccepted,
+        Self::TimedOut,
+        Self::Crashed,
+        Self::Stopped,
+    ];
+
+    /// メトリクスの label と journal に書く名前。
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Connected => "connected",
+            Self::Dropped => "dropped",
+            Self::NotAccepted => "not_accepted",
+            Self::TimedOut => "timed_out",
+            Self::Crashed => "crashed",
+            Self::Stopped => "stopped",
+        }
+    }
+}
+
+/// [`Controller`] を作ってから数えた回数。
+#[derive(Clone, Debug, Default)]
+pub struct ConnectionCounts {
+    /// こちらからの再接続の試行の、結果ごとの数。1 回も無い結果は含まない
+    pub reconnect_attempts: HashMap<ReconnectResult, u64>,
+    /// アダプタを USB でリセットしようとした数 (リセットに失敗したものを含む)
+    pub adapter_resets: u64,
+    /// controller が失敗で止まった (state が crashed になった) 数
+    pub crashes: u64,
+}
+
 #[derive(Clone, Debug, Serialize, ToSchema)]
 #[schema(as = StatusResponse)]
 pub struct Status {
@@ -197,6 +247,11 @@ pub struct Controller {
 
 struct State {
     session: Option<(u64, Box<dyn Session>)>,
+    /// 結果をまだ数えていない、こちらからの再接続の試行の相手
+    uncounted_reconnect: Option<Address>,
+    /// 最後に失敗を数えた controller の番号
+    counted_crash: Option<u64>,
+    counts: ConnectionCounts,
     /// controller を作り直している (前の controller を止めてから、次の controller を作り終えるまで)
     attaching: bool,
     next_index: u64,
@@ -289,6 +344,9 @@ impl Controller {
         let now = clock.now();
         let state = State {
             session: None,
+            uncounted_reconnect: None,
+            counted_crash: None,
+            counts: ConnectionCounts::default(),
             attaching: false,
             next_index: 0,
             adapter: None,
@@ -438,7 +496,7 @@ impl Controller {
                 state.attaching = true;
                 (bonded, state.session.take())
             };
-            self.stop_session(previous);
+            self.stop_session(previous, ReconnectResult::Stopped);
             let mut state = lock(&self.state);
             // 接続し直すよう頼まれたときは、それまでに失敗が続いていても、失敗の直後から早く試し直す
             state.reconnect_retry_interval = MIN_RETRY_INTERVAL;
@@ -566,11 +624,12 @@ impl Controller {
         Status { bluetooth, ..status }
     }
 
-    /// 接続の状態と mode。[`Controller::status`] と違い bluetoothd に問い合わせないので、bluetoothd が応答しないときも待たない。
-    pub fn connection(&self) -> (ConnectionState, ConnectionMode) {
+    /// 接続の状態と mode と、数えた回数。[`Controller::status`] と違い bluetoothd に問い合わせないので、bluetoothd が
+    /// 応答しないときも待たない。
+    pub fn metrics(&self) -> (ConnectionState, ConnectionMode, ConnectionCounts) {
         let mut state = lock(&self.state);
         let (_, connection_state) = state.refresh();
-        (connection_state, state.mode)
+        (connection_state, state.mode, state.counts.clone())
     }
 
     /// `input` を入力の列に積み、完了を待たずに入力の ID を返す。
@@ -652,14 +711,17 @@ impl Controller {
     /// controller を外し、止まるまで待つ (止まるのは state の lock を離してから待つ)。
     fn detach(&self) {
         let session = lock(&self.state).session.take();
-        self.stop_session(session);
+        self.stop_session(session, ReconnectResult::Stopped);
     }
 
     /// state から外した `session` を止め、止まるまで待つ。止まるまでにペアリングを終えた Switch も再接続の対象に写す。
-    fn stop_session(&self, session: Option<(u64, Box<dyn Session>)>) {
+    /// こちらからの再接続の試行に、止まるまでに結果が出なければ、`unfinished_reconnect` を結果として数える。
+    fn stop_session(&self, session: Option<(u64, Box<dyn Session>)>, unfinished_reconnect: ReconnectResult) {
         if let Some((index, session)) = session {
             let stopped = session.stop();
-            lock(&self.state).record(&Snapshot { index, state: stopped });
+            let mut state = lock(&self.state);
+            state.record(&Snapshot { index, state: stopped });
+            state.count_reconnect(unfinished_reconnect);
         }
     }
 
@@ -702,6 +764,10 @@ impl Controller {
             let mut state = lock(&self.state);
             let index = state.next_index;
             state.session = Some((index, session));
+            state.uncounted_reconnect = match target {
+                SessionTarget::Reconnect(address) => Some(address),
+                SessionTarget::Listen(_) | SessionTarget::AnySwitch => None,
+            };
             state.next_index += 1;
         }
         // 作り始め (initializing) を抜けるまで待つ。こちらから接続する session は handshake を待たずに connected へ移り
@@ -912,14 +978,14 @@ impl Controller {
                 adapter.path,
                 next_delay.as_secs() / 60,
             );
-            metrics::count_adapter_reset();
             // リセットで消えるアダプタの socket を、controller に持たせたままにしない。session の thread は lock の外で進むので、
             // 確かめた直後に Switch が接続し始めると、その接続も切る (次の周期から再接続を続ける)
             state.session.take()
         };
-        self.stop_session(previous);
+        self.stop_session(previous, ReconnectResult::Stopped);
         let result = self.bluetooth.reset_adapter(&adapter);
         let mut state = lock(&self.state);
+        state.counts.adapter_resets += 1;
         if let Err(error) = result {
             warn!("{error}");
             state.error = Some(error.to_string());
@@ -1008,7 +1074,8 @@ impl Controller {
             SessionTarget::Reconnect(address) => info!("reconnecting to {address}"),
             SessionTarget::Listen(address) => info!("waiting for {address} to reconnect"),
         }
-        self.stop_session(previous);
+        // 見張りは、結果の出ていない再接続の試行を RECONNECTING_TIMEOUT まで待つ (retry_connection)
+        self.stop_session(previous, ReconnectResult::TimedOut);
         self.attach(target)
     }
 }
@@ -1035,7 +1102,7 @@ impl State {
         (Some(snapshot), connection_state)
     }
 
-    /// controller の状態の写しから接続の状態を決め、接続の結果を再接続の対象・mode・error に写す。
+    /// controller の状態の写しから接続の状態を決め、接続の結果を再接続の対象・mode・error と、数えた回数に写す。
     fn record(&mut self, snapshot: &Snapshot) -> ConnectionState {
         // ペアリングの待ち受けは作るたびに新しい controller なので、最初の接続先が記録されていれば、この待ち受けに最初に
         // 接続した Switch。接続した直後に切断されても対象を覚えるよう、connected を見たときに限らない
@@ -1050,10 +1117,26 @@ impl State {
         // 失敗の理由は、作り直した後も接続するまで残す
         match (&snapshot.state.phase, connection_state) {
             (_, ConnectionState::Connected) => self.reset_after_connecting(),
-            (SessionPhase::Crashed(error), _) => self.error = Some(error.clone()),
+            (SessionPhase::Crashed(error), _) => {
+                self.error = Some(error.clone());
+                if self.counted_crash.replace(snapshot.index) != Some(snapshot.index) {
+                    self.counts.crashes += 1;
+                }
+            }
             _ => {}
         }
+        if let Some(result) = reconnect_result(&snapshot.state) {
+            self.count_reconnect(result);
+        }
         connection_state
+    }
+
+    /// まだ数えていない再接続の試行があれば、`result` を結果として数える。
+    fn count_reconnect(&mut self, result: ReconnectResult) {
+        if let Some(address) = self.uncounted_reconnect.take() {
+            info!("the attempt to reconnect to {address} ended: {}", result.as_str());
+            *self.counts.reconnect_attempts.entry(result).or_default() += 1;
+        }
     }
 
     /// Switch と接続したので、失敗の理由を消し、再接続の試行とアダプタのリセットの間隔を最初から数え直す。
@@ -1147,6 +1230,25 @@ fn connection_state(session: &SessionState) -> ConnectionState {
         SessionPhase::Connected => ConnectionState::Connected,
         SessionPhase::Disconnected => ConnectionState::Disconnected,
         SessionPhase::Crashed(_) => ConnectionState::Crashed,
+    }
+}
+
+/// session の状態の写しから決めた、こちらからの再接続の試行の結果。結果が出ていなければ None。試行に失敗した session は待ち受けを
+/// 続けるので、その後の接続と失敗は試行の結果に含めない。
+fn reconnect_result(session: &SessionState) -> Option<ReconnectResult> {
+    if session.reconnect_failed {
+        Some(if session.reconnect_accepted {
+            ReconnectResult::Dropped
+        } else {
+            ReconnectResult::NotAccepted
+        })
+    } else if session.player.is_some() {
+        // 接続が切れるか session が失敗した後も、player は残る
+        Some(ReconnectResult::Connected)
+    } else if matches!(session.phase, SessionPhase::Crashed(_)) {
+        Some(ReconnectResult::Crashed)
+    } else {
+        None
     }
 }
 

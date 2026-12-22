@@ -220,8 +220,8 @@
           "system"
         ],
         "summary": "接続の状態と、再接続の試行・アダプタのリセット・controller の失敗の回数を、Prometheus の text format で返す。",
-        "description": "回数は API が起動してから数えたもの。bluetoothd には問い合わせない。",
-        "operationId": "prometheus_metrics",
+        "description": "回数は API が起動してから数えたもの。",
+        "operationId": "metrics",
         "responses": {
           "200": {
             "content": {

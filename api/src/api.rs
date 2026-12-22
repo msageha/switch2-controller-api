@@ -25,18 +25,7 @@ use crate::metrics;
         description = "Bluetooth で Pro Controller を模し、Nintendo Switch 2 に入力を送る API。",
         version = "0.1.0",
     ),
-    paths(
-        health,
-        prometheus_metrics,
-        status,
-        pair,
-        reconnect,
-        disconnect,
-        press,
-        stick,
-        run_macro,
-        clear
-    ),
+    paths(health, metrics, status, pair, reconnect, disconnect, press, stick, run_macro, clear),
     components(schemas(ValidationErrorItem))
 )]
 pub(crate) struct ApiDoc;
@@ -65,20 +54,19 @@ pub(crate) async fn health() -> Json<HealthResponse> {
 
 /// 接続の状態と、再接続の試行・アダプタのリセット・controller の失敗の回数を、Prometheus の text format で返す。
 ///
-/// 回数は API が起動してから数えたもの。bluetoothd には問い合わせない。
+/// 回数は API が起動してから数えたもの。
 #[utoipa::path(
     get,
     path = "/api/metrics",
     tag = "system",
     responses((status = 200, body = String, content_type = metrics::CONTENT_TYPE))
 )]
-pub(crate) async fn prometheus_metrics(State(controller): State<Arc<Controller>>) -> Response {
-    let (state, mode) = blocking(&controller, Controller::connection).await;
+pub(crate) async fn metrics(State(controller): State<Arc<Controller>>) -> impl IntoResponse {
+    let (state, mode, counts) = blocking(&controller, Controller::metrics).await;
     (
         [(header::CONTENT_TYPE, metrics::CONTENT_TYPE)],
-        metrics::render(state, mode),
+        metrics::render(state, mode, &counts),
     )
-        .into_response()
 }
 
 #[utoipa::path(get, path = "/api/status", tag = "connection", responses((status = 200, body = Status)))]
