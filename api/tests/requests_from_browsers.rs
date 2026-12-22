@@ -41,6 +41,7 @@ fn swagger_ui_and_the_openapi_schema_of_every_endpoint_are_served() {
     let schema: Value = schema.json();
     for path in [
         "/api/health",
+        "/api/metrics",
         "/api/status",
         "/api/pair",
         "/api/reconnect",

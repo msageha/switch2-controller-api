@@ -1069,13 +1069,14 @@ impl Controller {
             state.attaching = true;
             (state.session.take(), target)
         };
+        // 見張りは、結果の出ていない再接続の試行を RECONNECTING_TIMEOUT まで待つ (retry_connection)
+        self.stop_session(previous, ReconnectResult::TimedOut);
+        // 前の試行の結果 (stop_session が書く) より先に書くと、journal でその結果がこの試行のものに見える
         match target {
             SessionTarget::AnySwitch => info!("waiting for a Switch to pair"),
             SessionTarget::Reconnect(address) => info!("reconnecting to {address}"),
             SessionTarget::Listen(address) => info!("waiting for {address} to reconnect"),
         }
-        // 見張りは、結果の出ていない再接続の試行を RECONNECTING_TIMEOUT まで待つ (retry_connection)
-        self.stop_session(previous, ReconnectResult::TimedOut);
         self.attach(target)
     }
 }

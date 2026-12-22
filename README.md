@@ -145,7 +145,7 @@ scrape_configs:
 
 試行の結果は journal にも `the attempt to reconnect to <address> ended: <result>` と残します。bluetoothd が応答しない・アダプタが無い等で controller を作れない間は、試行に数えません (`state` は `disconnected` のまま)。
 
-回数は API が起動してから数えたもので、API が起動し直すと 0 に戻ります (Prometheus は counter の reset として扱うので、`increase` と `rate` はそのまま使えます)。つながっていた時間の割合は `avg_over_time(switch2_controller_state{state="connected"}[1d])` のように求めます。Switch 2 のスリープ中は `disconnected` や `connecting` が続くのが正常です。
+回数は API が起動してから数えたもので、まだ数えていない `result` も `0` で返します。API が起動し直すと 0 に戻ります (Prometheus は counter の reset として扱うので、`increase` と `rate` はそのまま使えます)。つながっていた時間の割合は `avg_over_time(switch2_controller_state{state="connected"}[1d])` で見積もれます (scrape できた時点の割合なので、scrape の間に切れて戻った分と、API が止まっていた間は入りません)。Switch 2 のスリープ中は `disconnected` や `connecting` が続くのが正常です。
 
 ### 入力
 
