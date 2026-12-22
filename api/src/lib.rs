@@ -7,6 +7,7 @@ pub mod bluez;
 pub mod controller;
 pub mod errors;
 pub mod input_macro;
+pub mod metrics;
 pub mod saved_target;
 pub mod settings;
 pub mod system;

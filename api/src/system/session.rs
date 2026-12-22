@@ -18,6 +18,7 @@ use crate::bluetooth::{
     Adapter, Address, Clock, Session, SessionCommand, SessionPhase, SessionState, SessionTarget, SystemClock,
 };
 use crate::input_macro::CYCLES_PER_SECOND;
+use crate::metrics::{self, ReconnectResult};
 use crate::system::dbus::Bus;
 use crate::system::input::InputQueue;
 use crate::system::protocol::{Protocol, REPORT_SIZE, is_subcommand_reply};
@@ -146,6 +147,7 @@ fn run(shared: &Arc<Shared>, adapter: Adapter, target: SessionTarget) {
         }
     };
     error!("controller session failed: {reason}");
+    metrics::count_crash();
     shared.update(|state| state.phase = SessionPhase::Crashed(reason));
 }
 
@@ -158,6 +160,17 @@ struct Server<'a> {
     input: InputQueue,
     /// 待ち受けで接続を受ける Switch。None (ペアリングの待ち受け) なら、どの Switch も受ける
     target: Option<Address>,
+    /// 結果を数えていない、こちらからの再接続の試行の相手。試行は 1 回の結果だけを数える
+    reconnecting: Option<Address>,
+}
+
+impl Drop for Server<'_> {
+    fn drop(&mut self) {
+        // 結果を数える前に session が終わるのは、試行の途中の panic だけ。run がその panic を crashed にする
+        if self.reconnecting.is_some() {
+            metrics::count_reconnect_attempt(ReconnectResult::Crashed);
+        }
+    }
 }
 
 impl<'a> Server<'a> {
@@ -170,6 +183,7 @@ impl<'a> Server<'a> {
             bus,
             input: InputQueue::default(),
             target: target.address(),
+            reconnecting: None,
         })
     }
 
@@ -186,21 +200,41 @@ impl<'a> Server<'a> {
                 let Err(failure) = self
                     .reconnect(address)
                     .and_then(|connection| self.send_reports(&connection));
-                let player_assigned = self
-                    .shared
-                    .state
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .player
-                    .is_some();
+                // Switch が player 番号を決めていれば、send_reports が試行を connected として数え終えている
+                let player_assigned = self.reconnecting.take().is_none();
                 let failure = match failure {
                     Failure::Connection(error) if !player_assigned => {
-                        warn!("cannot reconnect to {address}: {error}; waiting for it to connect");
+                        if self
+                            .shared
+                            .state
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .reconnect_accepted
+                        {
+                            warn!(
+                                "cannot reconnect to {address} after it accepted the connection: {error}; waiting for \
+                                 it to connect"
+                            );
+                            metrics::count_reconnect_attempt(ReconnectResult::Dropped);
+                        } else {
+                            warn!("cannot reconnect to {address}: {error}; waiting for it to connect");
+                            metrics::count_reconnect_attempt(ReconnectResult::NotAccepted);
+                        }
                         // 待ち受けは再接続の対象だけを受ける
                         let (connection, _) = self.connect()?;
                         // 待ち受けに接続し直した Switch は、L と R を押すまで入力を受け付けない
                         self.input.press_l_and_r();
                         let Err(failure) = self.send_reports(&connection);
+                        failure
+                    }
+                    // 理由は run が journal に残す
+                    Failure::Fatal(_) if !player_assigned => {
+                        metrics::count_reconnect_attempt(ReconnectResult::Crashed);
+                        failure
+                    }
+                    Failure::Stopped if !player_assigned => {
+                        info!("stopped reconnecting to {address} before it finished");
+                        metrics::count_reconnect_attempt(ReconnectResult::Stopped);
                         failure
                     }
                     failure => failure,
@@ -353,6 +387,7 @@ impl<'a> Server<'a> {
 
     /// こちらから `address` の Switch へ接続する。handshake は待たない (Switch は前の接続の設定のまま report を受ける)。
     fn reconnect(&mut self, address: Address) -> Result<HidConnection, Failure> {
+        self.reconnecting = Some(address);
         self.shared.update(|state| state.phase = SessionPhase::Reconnecting);
         let control = L2capSocket::new()?;
         let interrupt = L2capSocket::new()?;
@@ -490,6 +525,13 @@ impl<'a> Server<'a> {
                         state.finished_input = Some((id, finished_at));
                     }
                 });
+                // こちらからの再接続は、Switch が player 番号を決めて API が connected にしたときに通ったとする
+                if player.is_some()
+                    && let Some(address) = self.reconnecting.take()
+                {
+                    info!("reconnected to {address}");
+                    metrics::count_reconnect_attempt(ReconnectResult::Connected);
+                }
             }
             tick += 1;
         }

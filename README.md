@@ -112,6 +112,38 @@ Switch 2 がスリープ中は再接続できません。Switch 2 のスリー�
 2. Switch 2 の「設定」→「コントローラーと周辺機器」→「コントローラーとの通信を切る」の後、「持ちかた/順番を変える」から再ペアリングする。純正品を含め、登録済みのコントローラーはすべて解除される。
 3. アダプタの Bluetooth アドレスを変え、新しいコントローラーとして再ペアリングする。変え方はアダプタによる (`btmgmt public-addr`、Broadcom の vendor command 等)。
 
+### メトリクス
+
+`GET /api/metrics` は、接続の状態と、再接続の試行・アダプタのリセット・controller の失敗の回数を Prometheus の text format で返します。Prometheus に scrape させると、接続の不調 (時間帯で再接続が通りにくくなる、アダプタのリセットが要る等) の傾向を後から調べられます。bluetoothd には問い合わせないので、bluetoothd が応答しないときも待たずに返します。ほかの endpoint と同じく `Host` を検査するので、名前で scrape するなら、その名前を `ALLOWED_HOSTS` に書きます。
+
+```yaml
+# Prometheus の scrape の設定の例
+scrape_configs:
+  - job_name: switch2-controller
+    scrape_interval: 1m
+    metrics_path: /api/metrics
+    static_configs:
+      - targets: ["<host>:8000"]
+```
+
+| メトリクス                                            | 型      | 内容                                                                                                                                                           |
+| ----------------------------------------------------- | ------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `switch2_controller_state{state}`                     | gauge   | 接続の状態 (`/api/status` の `state`)。`state` の値ごとに series があり、今の状態だけが `1`                                                                    |
+| `switch2_controller_mode{mode}`                       | gauge   | 保とうとする接続 (`/api/status` の `mode`)。`mode` の値ごとに series があり、今の `mode` だけが `1`                                                            |
+| `switch2_controller_reconnect_attempts_total{result}` | counter | こちらから Switch へ再接続した試行の数。`result` は試行の結果 (下表)                                                                                           |
+| `switch2_controller_adapter_resets_total`             | counter | Switch とつながらないので、アダプタを USB でリセットしようとした数 (journal の `resetting the Bluetooth adapter` と同じ時点で数え、リセットに失敗しても数える) |
+| `switch2_controller_crashes_total`                    | counter | controller が失敗で止まった (`state` が `crashed` になった) 数                                                                                                 |
+
+| `result`       | 試行の結果                                                                                                              |
+| -------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| `connected`    | Switch が player 番号を決めた (`state` が `connected` になった)                                                         |
+| `dropped`      | Switch が接続を受けた後、player 番号を決める前に切れた (間隔を延ばさずに 10 秒で試し直す)                               |
+| `not_accepted` | Switch が接続を受けなかった (断った・応答しなかった。続くと試行の間隔を延ばす)                                          |
+| `crashed`      | controller が失敗で止まった (`switch2_controller_crashes_total` にも数える)                                             |
+| `stopped`      | 結果が出る前に API が試行を止めた (90 秒たっても終わらない、`/api/disconnect` 等の操作、アダプタのリセット、API の終了) |
+
+回数は API が起動してから数えたもので、API が起動し直すと 0 に戻ります (Prometheus は counter の reset として扱うので、`increase` と `rate` はそのまま使えます)。つながっていた時間の割合は `avg_over_time(switch2_controller_state{state="connected"}[1d])` のように求めます。Switch 2 のスリープ中は `disconnected` や `connecting` が続くのが正常です。
+
 ### 入力
 
 `/api/clear` を除く入力は、Switch に接続しているときだけ受け付け、未接続なら `409` を返します。`202` は入力の列に積んだことを示し、Switch に届いたかは示しません。接続が切れると、再接続の後に古い入力を流さないよう、積んであった入力を捨てます。

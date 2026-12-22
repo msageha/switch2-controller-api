@@ -214,6 +214,27 @@
         }
       }
     },
+    "/api/metrics": {
+      "get": {
+        "tags": [
+          "system"
+        ],
+        "summary": "接続の状態と、再接続の試行・アダプタのリセット・controller の失敗の回数を、Prometheus の text format で返す。",
+        "description": "回数は API が起動してから数えたもの。bluetoothd には問い合わせない。",
+        "operationId": "prometheus_metrics",
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain; version=0.0.4; charset=utf-8": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/pair": {
       "post": {
         "tags": [

@@ -16,6 +16,7 @@ use crate::bluetooth::Address;
 use crate::controller::{Controller, Status};
 use crate::errors::RequestError;
 use crate::input_macro::{Button, MAX_MACRO_LENGTH, MAX_STEP_SECONDS, Macro, Stick};
+use crate::metrics;
 
 #[derive(OpenApi)]
 #[openapi(
@@ -24,7 +25,18 @@ use crate::input_macro::{Button, MAX_MACRO_LENGTH, MAX_STEP_SECONDS, Macro, Stic
         description = "Bluetooth で Pro Controller を模し、Nintendo Switch 2 に入力を送る API。",
         version = "0.1.0",
     ),
-    paths(health, status, pair, reconnect, disconnect, press, stick, run_macro, clear),
+    paths(
+        health,
+        prometheus_metrics,
+        status,
+        pair,
+        reconnect,
+        disconnect,
+        press,
+        stick,
+        run_macro,
+        clear
+    ),
     components(schemas(ValidationErrorItem))
 )]
 pub(crate) struct ApiDoc;
@@ -49,6 +61,24 @@ pub(crate) struct HealthResponse {
 #[utoipa::path(get, path = "/api/health", tag = "system", responses((status = 200, body = HealthResponse)))]
 pub(crate) async fn health() -> Json<HealthResponse> {
     Json(HealthResponse { status: "ok" })
+}
+
+/// 接続の状態と、再接続の試行・アダプタのリセット・controller の失敗の回数を、Prometheus の text format で返す。
+///
+/// 回数は API が起動してから数えたもの。bluetoothd には問い合わせない。
+#[utoipa::path(
+    get,
+    path = "/api/metrics",
+    tag = "system",
+    responses((status = 200, body = String, content_type = metrics::CONTENT_TYPE))
+)]
+pub(crate) async fn prometheus_metrics(State(controller): State<Arc<Controller>>) -> Response {
+    let (state, mode) = blocking(&controller, Controller::connection).await;
+    (
+        [(header::CONTENT_TYPE, metrics::CONTENT_TYPE)],
+        metrics::render(state, mode),
+    )
+        .into_response()
 }
 
 #[utoipa::path(get, path = "/api/status", tag = "connection", responses((status = 200, body = Status)))]

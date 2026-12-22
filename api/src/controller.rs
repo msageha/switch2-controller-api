@@ -20,6 +20,7 @@ use crate::bluetooth::{
 use crate::bluez::{self, BluetoothStatus};
 use crate::errors::{AdapterUnavailableError, RequestError};
 use crate::input_macro::{CYCLES_PER_SECOND, Macro};
+use crate::metrics;
 use crate::saved_target::{PairedKey, SavedMode, SavedTarget, SavedTargetFile, UnreadableTargetError};
 use crate::settings::MIN_RETRY_INTERVAL;
 use crate::systemd::Notifier;
@@ -64,6 +65,15 @@ pub enum ConnectionState {
 }
 
 impl ConnectionState {
+    pub const ALL: [Self; 6] = [
+        Self::Disconnected,
+        Self::Initializing,
+        Self::Connecting,
+        Self::Reconnecting,
+        Self::Connected,
+        Self::Crashed,
+    ];
+
     /// API の応答に書く名前。
     pub fn as_str(self) -> &'static str {
         match self {
@@ -92,6 +102,19 @@ pub enum ConnectionMode {
     Reconnect,
     Pairing,
     Stopped,
+}
+
+impl ConnectionMode {
+    pub const ALL: [Self; 3] = [Self::Reconnect, Self::Pairing, Self::Stopped];
+
+    /// API の応答に書く名前。
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Reconnect => "reconnect",
+            Self::Pairing => "pairing",
+            Self::Stopped => "stopped",
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, ToSchema)]
@@ -543,6 +566,13 @@ impl Controller {
         Status { bluetooth, ..status }
     }
 
+    /// 接続の状態と mode。[`Controller::status`] と違い bluetoothd に問い合わせないので、bluetoothd が応答しないときも待たない。
+    pub fn connection(&self) -> (ConnectionState, ConnectionMode) {
+        let mut state = lock(&self.state);
+        let (_, connection_state) = state.refresh();
+        (connection_state, state.mode)
+    }
+
     /// `input` を入力の列に積み、完了を待たずに入力の ID を返す。
     ///
     /// `input_epoch` を渡すと、今の input_epoch と同じときだけ積む。
@@ -882,6 +912,7 @@ impl Controller {
                 adapter.path,
                 next_delay.as_secs() / 60,
             );
+            metrics::count_adapter_reset();
             // リセットで消えるアダプタの socket を、controller に持たせたままにしない。session の thread は lock の外で進むので、
             // 確かめた直後に Switch が接続し始めると、その接続も切る (次の周期から再接続を続ける)
             state.session.take()
