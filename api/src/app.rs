@@ -30,6 +30,7 @@ const MAX_BODY_SIZE: usize = 1024 * 1024;
 pub fn router(controller: Arc<Controller>, settings: Arc<Settings>, static_directory: &Path) -> Router {
     let api = Router::new()
         .route("/api/health", get(api::health))
+        .route("/api/metrics", get(api::metrics))
         .route("/api/status", get(api::status))
         .route("/api/pair", post(api::pair))
         .route("/api/reconnect", post(api::reconnect))

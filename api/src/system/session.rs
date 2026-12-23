@@ -196,6 +196,7 @@ impl<'a> Server<'a> {
                 let failure = match failure {
                     Failure::Connection(error) if !player_assigned => {
                         warn!("cannot reconnect to {address}: {error}; waiting for it to connect");
+                        self.shared.update(|state| state.reconnect_failed = true);
                         // 待ち受けは再接続の対象だけを受ける
                         let (connection, _) = self.connect()?;
                         // 待ち受けに接続し直した Switch は、L と R を押すまで入力を受け付けない

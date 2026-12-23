@@ -120,6 +120,8 @@ struct World {
     /// true なら、bluetoothd は応答せず、問い合わせは期限まで待ってから失敗する
     bluetoothd_hangs: bool,
     adapter_available: bool,
+    /// true なら、アダプタの USB のリセットは、リセットできることを確かめた後に失敗する
+    adapter_reset_fails: bool,
     /// true なら、ペアリングを承認する agent を BlueZ に登録できない
     agent_fails: bool,
     /// bluetoothd に問い合わせた回数
@@ -153,6 +155,7 @@ impl Default for Switches {
             bluetoothd_available: true,
             bluetoothd_hangs: false,
             adapter_available: true,
+            adapter_reset_fails: false,
             agent_fails: false,
             queries: 0,
             created: Vec::new(),
@@ -211,7 +214,11 @@ impl Switches {
             Arc::clone(&session.state)
         };
         let mut state = state.lock().expect("not poisoned");
-        state.first_connection.get_or_insert(address);
+        if state.phase == SessionPhase::Reconnecting {
+            state.reconnect_accepted = true;
+        } else {
+            state.first_connection.get_or_insert(address);
+        }
         state.phase = SessionPhase::Connected;
         state.player = Some(1);
     }
@@ -223,13 +230,17 @@ impl Switches {
 
     /// 今の session が、Switch からの接続の待ち受けに移る (再接続に失敗すると待ち受ける)。
     pub fn listen(&self) {
-        self.update_session(|state| state.phase = SessionPhase::Connecting);
+        self.update_session(|state| {
+            state.reconnect_failed = true;
+            state.phase = SessionPhase::Connecting;
+        });
     }
 
     /// 今の session の再接続の試行が、Switch が接続を受けた後に切られて失敗し、待ち受けに移る。
     pub fn listen_after_switch_accepts(&self) {
         self.update_session(|state| {
             state.reconnect_accepted = true;
+            state.reconnect_failed = true;
             state.phase = SessionPhase::Connecting;
         });
     }
@@ -316,6 +327,10 @@ impl Switches {
         self.world().adapter_available = available;
     }
 
+    pub fn set_adapter_reset_fails(&self, fails: bool) {
+        self.world().adapter_reset_fails = fails;
+    }
+
     pub fn set_agent_fails(&self, fails: bool) {
         self.world().agent_fails = fails;
     }
@@ -388,6 +403,9 @@ impl Bluetooth for Switches {
 
     /// 偽のアダプタは止まらないので、リセットしても状態は変わらない。
     fn reset_adapter(&self, _adapter: &Adapter) -> Result<(), AdapterUnavailableError> {
+        if self.world().adapter_reset_fails {
+            return Err(AdapterUnavailableError("cannot reset the Bluetooth adapter".to_owned()));
+        }
         Ok(())
     }
 
@@ -428,6 +446,7 @@ impl Bluetooth for Switches {
                 thread::spawn(move || {
                     thread::sleep(Duration::from_millis(200));
                     let mut state = state.lock().expect("not poisoned");
+                    state.reconnect_accepted = true;
                     state.phase = SessionPhase::Connected;
                     state.player = Some(1);
                 });
