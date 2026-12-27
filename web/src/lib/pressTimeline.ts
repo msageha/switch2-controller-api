@@ -112,8 +112,7 @@ function macroLines({ inputs, milliseconds }: Segment): string[] {
 
 /** 1 つの入力。ボタンを押すか、スティックを x・y (右・上が正、-100〜100) に倒す。 */
 export type Input =
-  | { kind: "button"; button: Button }
-  | { kind: "stick"; stick: Stick; x: number; y: number };
+  { kind: "button"; button: Button } | { kind: "stick"; stick: Stick; x: number; y: number };
 
 /**
  * 1 回の押下 (ボタン・スティック)。押した時刻と、離した時刻 (押している間は null)。
