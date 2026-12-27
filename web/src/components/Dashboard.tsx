@@ -144,7 +144,7 @@ function Workspace({
   return (
     <main
       aria-busy={(status === null && error === null) || undefined}
-      className="mx-auto flex w-full max-w-6xl flex-1 flex-col px-safe pt-3 pb-20 lg:pt-6"
+      className="mx-auto flex w-full max-w-6xl flex-1 flex-col px-safe pt-3 pb-3 lg:pt-6"
     >
       {error !== null && (
         <p className="alert mb-3" role="alert">
@@ -204,6 +204,25 @@ export function Dashboard() {
           />
         )}
       </Workspace>
+      {/* 改変版の UI にも権利の表示を求める AGPL-3.0 の 5 条 d は、元の UI が 0 条の項目 (著作権・無保証・再配布の条件・全文の場所) を表示しているときだけ働く。 */}
+      <footer className="muted mx-auto w-full max-w-6xl px-safe pb-[max(1rem,env(safe-area-inset-bottom))]">
+        <p>
+          © 2026 Mizuki Sango (msageha) ·{" "}
+          <a className="underline" href="https://github.com/msageha/switch2-controller-api">
+            ソースコード
+          </a>
+        </p>
+        <p>
+          無保証です。
+          <a
+            className="underline"
+            href="https://github.com/msageha/switch2-controller-api/blob/main/LICENSE"
+          >
+            AGPL-3.0
+          </a>{" "}
+          の条件で再配布できます。
+        </p>
+      </footer>
       {mobile && (
         <Sheet onClose={() => setConnectionOpen(false)} open={connectionOpen} title="接続">
           {status !== null && (
