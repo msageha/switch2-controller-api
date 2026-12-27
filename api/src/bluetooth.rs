@@ -374,7 +374,8 @@ pub trait Bluetooth: Send + Sync {
     fn check_adapter_reset(&self, adapter: &Adapter) -> Result<(), AdapterUnavailableError>;
 
     /// `adapter` を USB でリセットし、アダプタに firmware を読み込み直させる。アダプタは一度消えてから現れ直し、kernel の
-    /// 番号 (hciN) と BlueZ の path は変わりうる。
+    /// 番号 (hciN) と BlueZ の path は変わりうる。driver が firmware を読み込み直せなければ、エラーを返さないまま BlueZ に
+    /// 現れない。
     ///
     /// # Errors
     ///
