@@ -299,6 +299,6 @@ web UI (web/) を、ファイルを書き換えずに検査する (型・lint・
 
 Copyright (C) 2026 Mizuki Sango (msageha)
 
-[AGPL-3.0-only](LICENSE) で公開しています。配布するときや、改変版をネットワーク越しに使わせるときは、著作権表示 (Web UI の下部の表示を含む) を残し、その相手にソースコードを同じライセンスで提供する必要があります。
+[AGPL-3.0-only](LICENSE) で公開しています。配布するときは、著作権表示 (Web UI の権利の表示を含む) を残し、受け取る人にソースコードを同じライセンスで提供する必要があります。改変版をネットワーク越しに使わせるときも、使う人にソースコードを同じように提供する必要があります。
 
 `api/src/system/` には、MIT License の [nuxbt](https://github.com/hannahbee91/nuxbt) から移植したコードが含まれます。その著作権表示と許諾の条件は [NUXBT-LICENSE](api/src/system/NUXBT-LICENSE) にあります。
