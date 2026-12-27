@@ -8,7 +8,7 @@
 !/.github/ISSUE_TEMPLATE/config.yml
 !/.github/ISSUE_TEMPLATE/bug_report.yaml
 !/.github/ISSUE_TEMPLATE/feature_request.yaml
-!/.github/jactionlint.yaml
+!/.github/arbitre.yaml
 !/.github/renovate.json
 !/.github/workflows/ci.yaml
 !/.github/workflows/claude.yaml
