@@ -12,3 +12,12 @@ engineStrict: true
 
 # pnpm は既定では、peer dependency の範囲から外れた組み合わせを警告するだけで install を続ける。
 strictPeerDependencies: true
+
+# svgo 4.1.0 (astro が SVG の最適化に使う) は css-what ^7 と css-select ^6 を要求するが、css-what 7 系と、css-select 6 系が使う
+# domutils 3 系には、GHSA-4x64-245j-54h4 (css-what) や GHSA-67qx-9g9r-35qr (domutils) などの修正が無い。css-what 8 系と、
+# domutils 4 系を使う css-select 7 系の破壊的変更 (ESM-only 化と非推奨の export の削除など) は svgo の使い方に当たらないので上書きする。
+# 上書きは修正の無い版を含む範囲の要求だけに当て、次の major を要求する依存を下げない。上書きを外しても css-what が 8.1.0 以上、
+# domutils が 4.1.0 以上に解決されるようになったら外す。
+overrides:
+  "css-what@<8.1.0": ^8.1.0
+  "css-select@<7.0.0": ^7.0.0
