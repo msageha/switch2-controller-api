@@ -379,7 +379,7 @@ pub trait Bluetooth: Send + Sync {
     ///
     /// # Errors
     ///
-    /// アダプタが USB の機器でないか、リセットする権限が無い (USB の device node に書き込めない)。
+    /// アダプタが USB の機器でないか、リセットする権限が無い (USB の device node に書き込めない) か、kernel がリセットに失敗した。
     fn reset_adapter(&self, adapter: &Adapter) -> Result<(), AdapterUnavailableError>;
 
     /// `adapter` で、`target` に接続する Pro Controller の session を始める。session は initializing から始まる。
