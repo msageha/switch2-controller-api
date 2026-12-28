@@ -942,7 +942,7 @@ impl Controller {
                             }
                             state.not_accepted_since_dropped = false;
                         }
-                        // 起きている Switch も、1 回なら接続の要求を取り逃がしうる。続けば、スリープに入ったかもしれない
+                        // 起きている Switch も、切る合間に接続を受けないことがある。2 回続けば、スリープに入ったかもしれない
                         Some(ReconnectResult::NotAccepted) => {
                             if state.not_accepted_since_dropped {
                                 state.dropped_timer.since = None;

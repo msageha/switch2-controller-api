@@ -122,6 +122,10 @@ struct World {
     adapter_available: bool,
     /// true なら、アダプタの USB のリセットは、リセットできることを確かめた後に失敗する
     adapter_reset_fails: bool,
+    /// true なら、次にリセットしたアダプタは現れ直さない
+    next_reset_loses_adapter: bool,
+    /// アダプタを USB でリセットした回数 (失敗したリセットを含む)
+    adapter_resets: usize,
     /// true なら、ペアリングを承認する agent を BlueZ に登録できない
     agent_fails: bool,
     /// bluetoothd に問い合わせた回数
@@ -156,6 +160,8 @@ impl Default for Switches {
             bluetoothd_hangs: false,
             adapter_available: true,
             adapter_reset_fails: false,
+            next_reset_loses_adapter: false,
+            adapter_resets: 0,
             agent_fails: false,
             queries: 0,
             created: Vec::new(),
@@ -260,6 +266,11 @@ impl Switches {
         self.world().now += Duration::from_secs(seconds);
     }
 
+    /// 時計が指す秒数。
+    pub fn seconds(&self) -> u64 {
+        self.world().now.as_secs()
+    }
+
     pub fn next_controller_fails(&self, error: &str) {
         self.world().next_start = Some(Start::Fails(error.to_owned()));
     }
@@ -329,6 +340,15 @@ impl Switches {
 
     pub fn set_adapter_reset_fails(&self, fails: bool) {
         self.world().adapter_reset_fails = fails;
+    }
+
+    /// 次にリセットしたアダプタは、driver が firmware を読み込み直せず、もう一度リセットするまで BlueZ に現れない。
+    pub fn lose_adapter_on_next_reset(&self) {
+        self.world().next_reset_loses_adapter = true;
+    }
+
+    pub fn adapter_resets(&self) -> usize {
+        self.world().adapter_resets
     }
 
     pub fn set_agent_fails(&self, fails: bool) {
@@ -401,11 +421,14 @@ impl Bluetooth for Switches {
         Ok(())
     }
 
-    /// 偽のアダプタは止まらないので、リセットしても状態は変わらない。
     fn reset_adapter(&self, _adapter: &Adapter) -> Result<(), AdapterUnavailableError> {
-        if self.world().adapter_reset_fails {
+        let mut world = self.world();
+        world.adapter_resets += 1;
+        if world.adapter_reset_fails {
             return Err(AdapterUnavailableError("cannot reset the Bluetooth adapter".to_owned()));
         }
+        let lost = std::mem::take(&mut world.next_reset_loses_adapter);
+        world.adapter_available = !lost;
         Ok(())
     }
 

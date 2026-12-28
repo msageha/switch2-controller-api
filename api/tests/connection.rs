@@ -403,6 +403,27 @@ impl<'a> Reconnecting<'a> {
         self.switches.advance(1);
         self.wait_for_attempt(self.attempts + 1);
     }
+
+    /// 時計を `time` 秒まで進め、API がアダプタをリセットするまで待つ。
+    fn wait_for_adapter_reset_at(&mut self, time: u64) {
+        let resets = self.switches.adapter_resets();
+        self.switches.advance(time - self.switches.seconds());
+        wait_until(|| self.switches.adapter_resets() == resets + 1);
+        // リセットを終えて次の試行の時刻を決めるまで待ってから時計を進める
+        wait_for_one_check(self.systemd);
+        // 時計を進める間に始まった試行を含める
+        self.attempts = self.switches.created().len();
+    }
+
+    /// 時計が `time` 秒になる前にはアダプタをリセットせず、なるとリセットすることを確かめる。
+    fn assert_adapter_reset_at(&mut self, time: u64) {
+        let resets = self.switches.adapter_resets();
+        // 次の試行の時刻を過ぎていれば試行が始まり、API が接続する前に待つ 2 秒だけ時計が進む
+        self.switches.advance(time - 3 - self.switches.seconds());
+        wait_for_one_check(self.systemd);
+        assert_eq!(self.switches.adapter_resets(), resets);
+        self.wait_for_adapter_reset_at(time);
+    }
 }
 
 #[test]
@@ -492,6 +513,83 @@ fn listener_opened_after_a_long_reconnect_fails_is_kept_for_10_seconds() {
     assert_eq!(api.switches.created().len(), 1);
     reconnecting.listen();
     reconnecting.assert_next_attempt_after(10);
+}
+
+#[test]
+fn adapter_is_reset_after_10_then_20_minutes_while_the_switch_sleeps_after_dropping_once() {
+    let api = TestApi::new();
+    api.switches.set_device(BONDED_SWITCH, BONDED);
+    let _client = api.start_with(with_target(BONDED_SWITCH));
+    let mut reconnecting = Reconnecting::new(&api);
+    reconnecting.wait_for_attempt(1);
+    reconnecting.listen_after_switch_accepts();
+    for _ in 0..2 {
+        reconnecting.assert_next_attempt_after(10);
+        reconnecting.listen();
+    }
+    reconnecting.assert_adapter_reset_at(10 * 60);
+    reconnecting.assert_next_attempt_after(10);
+    reconnecting.listen();
+    reconnecting.assert_adapter_reset_at((10 + 20) * 60);
+}
+
+#[test]
+fn adapter_is_reset_after_2_minutes_of_drops_by_a_switch_that_slept_after_dropping_once() {
+    let api = TestApi::new();
+    api.switches.set_device(BONDED_SWITCH, BONDED);
+    let _client = api.start_with(with_target(BONDED_SWITCH));
+    let mut reconnecting = Reconnecting::new(&api);
+    reconnecting.wait_for_attempt(1);
+    reconnecting.listen_after_switch_accepts();
+    for _ in 0..2 {
+        reconnecting.assert_next_attempt_after(10);
+        reconnecting.listen();
+    }
+    // スリープの間のリセットで、次のリセットまでの時間が延びる
+    reconnecting.wait_for_adapter_reset_at(10 * 60);
+    reconnecting.assert_next_attempt_after(10);
+    reconnecting.listen_after_switch_accepts();
+    reconnecting.assert_adapter_reset_at(api.switches.seconds() + 2 * 60);
+}
+
+#[test]
+fn api_reconnect_does_not_shorten_the_time_to_the_next_adapter_reset_while_the_switch_keeps_dropping() {
+    let api = TestApi::new();
+    api.switches.set_device(BONDED_SWITCH, BONDED);
+    let client = api.start_with(with_target(BONDED_SWITCH));
+    let mut reconnecting = Reconnecting::new(&api);
+    reconnecting.wait_for_attempt(1);
+    reconnecting.listen_after_switch_accepts();
+    let mut counted_from = api.switches.seconds();
+    for minutes in [2, 4, 8] {
+        reconnecting.assert_adapter_reset_at(counted_from + minutes * 60);
+        counted_from += minutes * 60;
+        reconnecting.assert_next_attempt_after(10);
+        reconnecting.listen_after_switch_accepts();
+    }
+    assert_eq!(client.post("/api/reconnect").status, StatusCode::ACCEPTED);
+    reconnecting.wait_for_attempt(reconnecting.attempts + 1);
+    reconnecting.listen_after_switch_accepts();
+    // 切られ続けたときの時間は 16 分に延びているので、つながらないときの 10 分が先に来る
+    reconnecting.assert_adapter_reset_at(counted_from + 10 * 60);
+}
+
+#[test]
+fn adapter_that_does_not_come_back_after_a_reset_is_reset_again_while_pairing() {
+    let api = TestApi::new();
+    api.switches.set_device(BONDED_SWITCH, BONDED);
+    let client = api.start_with(with_target(BONDED_SWITCH));
+    let mut reconnecting = Reconnecting::new(&api);
+    reconnecting.wait_for_attempt(1);
+    api.switches.lose_adapter_on_next_reset();
+    reconnecting.wait_for_adapter_reset_at(10 * 60);
+    assert_eq!(client.post("/api/pair").status, StatusCode::SERVICE_UNAVAILABLE);
+    reconnecting.wait_for_adapter_reset_at(api.switches.seconds() + RETRY_INTERVAL);
+    api.switches.advance(10);
+    wait_until(|| api.switches.created() == created(&[Some(BONDED_SWITCH), None]));
+    let body = client.status();
+    assert_eq!(body["state"], "connecting");
+    assert_eq!(body["mode"], "pairing");
 }
 
 #[test]
