@@ -374,11 +374,12 @@ pub trait Bluetooth: Send + Sync {
     fn check_adapter_reset(&self, adapter: &Adapter) -> Result<(), AdapterUnavailableError>;
 
     /// `adapter` を USB でリセットし、アダプタに firmware を読み込み直させる。アダプタは一度消えてから現れ直し、kernel の
-    /// 番号 (hciN) と BlueZ の path は変わりうる。
+    /// 番号 (hciN) と BlueZ の path は変わりうる。driver が firmware を読み込み直せなければ、エラーを返さないまま BlueZ に
+    /// 現れない。
     ///
     /// # Errors
     ///
-    /// アダプタが USB の機器でないか、リセットする権限が無い (USB の device node に書き込めない)。
+    /// アダプタが USB の機器でないか、リセットする権限が無い (USB の device node に書き込めない) か、kernel がリセットに失敗した。
     fn reset_adapter(&self, adapter: &Adapter) -> Result<(), AdapterUnavailableError>;
 
     /// `adapter` で、`target` に接続する Pro Controller の session を始める。session は initializing から始まる。

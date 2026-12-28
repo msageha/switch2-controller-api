@@ -102,7 +102,14 @@ Switch 2 はペアリングで No Bonding を指定するので、kernel はペ�
 
 controller (Switch と HID で話す処理) が失敗で止まると `state` は `crashed` になり、理由を `error` と journal に残します。`mode` が `pairing` か、再接続の対象があれば、`RETRY_INTERVAL` 秒以内に controller を作り直します。
 
-アダプタは、kernel にも bluetoothd にも誤りを出さないまま Switch と接続できなくなることがあり、API と bluetoothd を起動し直しても直りません (USB のリセットか抜き差しで、firmware を読み込み直すと直ります)。`mode` が `reconnect` で再接続の対象と 10 分つながらなければ、API はアダプタを USB でリセットし、firmware を読み込み直させます (journal に `resetting the Bluetooth adapter` を残します)。リセットの後は、アダプタが現れ直してから controller を作り直し、再接続を続けます。Switch 2 のスリープ中もつながらないのでリセットしますが、続けてつながらない間はリセットの間隔を倍にして 3 時間まで延ばし、接続したときと `/api/disconnect` で止めたときに 10 分に戻します。延びた後に `/api/reconnect` を送ると、そこから 10 分で数え直します。リセットでも直らないときは、アダプタを抜き差しします。
+アダプタは、kernel にも bluetoothd にも誤りを出さないまま Switch と接続できなくなることがあり、API と bluetoothd を起動し直しても直りません (USB のリセットか抜き差しで、firmware を読み込み直すと直ります)。`mode` が `reconnect` なら、API は次のどちらかのときにアダプタを USB でリセットし、firmware を読み込み直させます (journal に `resetting the Bluetooth adapter` を残します)。リセットでも直らないときは、アダプタを抜き差しします。
+
+- 再接続の対象と 10 分つながらないとき。スリープ中の Switch 2 ともつながらず、アダプタの不調と見分けられないので、長めに待ちます。
+- こちらからの再接続で、Switch が接続を受けた後に切る失敗 (「メトリクス」の `dropped`) が 2 分続いたとき。Switch は起きていると分かるので、10 分を待ちません。Switch が接続を受けない失敗 (`not_accepted`) が 2 回続くと、スリープに入ったかもしれないので、次の `dropped` から数え直します。
+
+リセットの後は、どちらの時間も 0 から数え直します。時間が来てリセットした方は、次に待つ時間を倍に延ばし (3 時間まで)、接続したときと `/api/disconnect` で止めたときに元へ戻します。10 分から延びた時間は、`/api/reconnect` を送ったときと、接続を受けなかった Switch が受けるようになったとき (スリープが明けた等) にも、そこから 10 分で数え直します。
+
+リセットの後は、10 秒待ってから controller を作り直し、再接続を続けます。そのときアダプタが現れ直していなければ (driver が firmware を読み込み直せなかった等)、1 回だけリセットし直します (journal に `the Bluetooth adapter has not come back after the reset` を残します)。
 
 Switch 2 がスリープ中は再接続できません。Switch 2 のスリープは、この API が模す Switch 1 世代の Pro Controller では解除できないので、本体の電源ボタンか Joy-Con 2・Switch 2 の Pro Controller で解除します。スリープが長いと再接続の試行の間隔は `RETRY_INTERVAL` 秒まで延びているので、解除した後に早くつなぐときは `/api/reconnect` を送ります。こちらから再接続するときは、「持ちかた/順番を変える」の画面を閉じておきます。
 

@@ -37,9 +37,12 @@ const DELAY_AFTER_DISCONNECT: Duration = Duration::from_secs(2);
 const MAX_PENDING_INPUT_CYCLES: u64 = 60 * CYCLES_PER_SECOND as u64;
 /// session が作り始め (initializing) を抜けるのを見る間隔
 const SESSION_START_POLL: Duration = Duration::from_millis(33);
-/// 再接続の対象とこの時間つながらなければ、アダプタが不調になったものとして USB でリセットする。Switch がスリープ
-/// している間もつながらないので、続けてつながらない間は、リセットの間隔を倍にして [`MAX_ADAPTER_RESET_DELAY`] まで延ばす
+/// 再接続の対象とこの時間つながらなければ、アダプタが不調になったものとして USB でリセットする。スリープ中の Switch とも
+/// つながらず、不調と見分けられないので、長めに待つ
 const ADAPTER_RESET_DELAY: Duration = Duration::from_mins(10);
+/// こちらからの再接続がこの時間 [`ReconnectResult::Dropped`] で終わり続ければ、アダプタをリセットする。Switch は起きていて、
+/// アダプタが不調でなければ数回の試行で通るので、[`ADAPTER_RESET_DELAY`] より短くする
+const DROPPED_ADAPTER_RESET_DELAY: Duration = Duration::from_mins(2);
 const MAX_ADAPTER_RESET_DELAY: Duration = Duration::from_hours(3);
 
 /// Switch との接続の状態。
@@ -211,6 +214,32 @@ struct PendingInput {
     sent_at: Duration,
 }
 
+/// アダプタをリセットするまでの時間を計る。
+struct AdapterResetTimer {
+    /// 計り始めた時刻か、最後にアダプタのリセットを試した (リセットできないと確かめた場合を含む) 時刻。計っていなければ None
+    since: Option<Duration>,
+    delay: Duration,
+}
+
+impl AdapterResetTimer {
+    fn stopped(delay: Duration) -> Self {
+        Self { since: None, delay }
+    }
+
+    fn expired(&self, now: Duration) -> bool {
+        self.since.is_some_and(|since| now.saturating_sub(since) >= self.delay)
+    }
+
+    /// 計っていれば、リセットを試した `now` から計り直す。時間が来ていれば、リセットしてもつながらないことが続いているので、
+    /// 次は倍の時間 ([`MAX_ADAPTER_RESET_DELAY`] まで) を待つ。
+    fn restart_after_reset(&mut self, now: Duration) {
+        if self.expired(now) {
+            self.delay = self.delay.saturating_mul(2).min(MAX_ADAPTER_RESET_DELAY);
+        }
+        self.since = self.since.map(|_| now);
+    }
+}
+
 /// 今の controller の番号と、1 回で読んだその session の状態。
 #[derive(PartialEq, Eq)]
 struct Snapshot {
@@ -272,11 +301,17 @@ struct State {
     /// 試すと通ることがあるので、失敗の直後は作り直す間隔の下限から試し直し、続けて失敗するたびに倍にして retry_interval まで
     /// 延ばす。Switch が接続を受けた後に失敗した試行 ([`SessionState::reconnect_accepted`]) では延ばさない
     reconnect_retry_interval: Duration,
-    /// 再接続の対象とつながっていない状態 (mode が reconnect のときだけ数える) を見始めた時刻か、最後にアダプタのリセットを
-    /// 試した (リセットできないと確かめた場合を含む) 時刻
-    unreachable_since: Option<Duration>,
-    /// unreachable_since からアダプタをリセットするまでの時間
-    adapter_reset_delay: Duration,
+    /// mode が reconnect で、再接続の対象とつながっていない間の timer ([`ADAPTER_RESET_DELAY`])
+    unreachable_timer: AdapterResetTimer,
+    /// こちらからの再接続が [`ReconnectResult::Dropped`] で終わり続けている間の timer ([`DROPPED_ADAPTER_RESET_DELAY`])。
+    /// [`ReconnectResult::NotAccepted`] が 2 回続くと止めるが、延びた時間は残す。戻すと、2 つの結果が混ざる間、短い間隔で
+    /// リセットし続ける
+    dropped_timer: AdapterResetTimer,
+    /// こちらからの再接続が、最後に [`ReconnectResult::Dropped`] で終わった後に、[`ReconnectResult::NotAccepted`] で終わったか。
+    /// 間に挟まるほかの結果は、Switch が起きている根拠にならないので、false に戻さない
+    not_accepted_since_dropped: bool,
+    /// リセットした後、BlueZ に現れ直したかをまだ確かめていないアダプタ。controller を作ると None に戻る
+    returning_adapter: Option<Adapter>,
     error: Option<String>,
     /// 送った順の、完了を確かめていない入力と、それを送った controller の番号。controller は Switch との 1 回の接続の間だけ
     /// 続き、作り直すと積んだ入力は捨てられる
@@ -361,8 +396,10 @@ impl Controller {
             next_retry: Duration::ZERO,
             attached_at: Duration::ZERO,
             reconnect_retry_interval: MIN_RETRY_INTERVAL,
-            unreachable_since: None,
-            adapter_reset_delay: ADAPTER_RESET_DELAY,
+            unreachable_timer: AdapterResetTimer::stopped(ADAPTER_RESET_DELAY),
+            dropped_timer: AdapterResetTimer::stopped(DROPPED_ADAPTER_RESET_DELAY),
+            not_accepted_since_dropped: false,
+            returning_adapter: None,
             error: None,
             pending_inputs: VecDeque::new(),
             pending_controller: None,
@@ -502,12 +539,7 @@ impl Controller {
             let mut state = lock(&self.state);
             // 接続し直すよう頼まれたときは、それまでに失敗が続いていても、失敗の直後から早く試し直す
             state.reconnect_retry_interval = MIN_RETRY_INTERVAL;
-            // アダプタのリセットの間隔がスリープの間に延びていれば、頼まれたときから最初の間隔で数え直す。延びていないときに
-            // 数え直すと、短い間隔で頼み続ける client の間、リセットが起きない
-            if state.adapter_reset_delay > ADAPTER_RESET_DELAY {
-                state.unreachable_since = None;
-                state.adapter_reset_delay = ADAPTER_RESET_DELAY;
-            }
+            state.restart_extended_unreachable_timer();
             // 止めるまでにペアリングを終えた。その接続は止めたので、問い合わせ直して失敗で断ることはせず、ペアリングで決まった
             // 対象へ、見張りにすぐ接続させる
             if paired_meanwhile(&state) {
@@ -741,6 +773,7 @@ impl Controller {
         let switch_address = {
             let mut state = lock(&self.state);
             state.adapter = Some(adapter.clone());
+            state.returning_adapter = None;
             state.switch_address
         };
         if let Some(address) = switch_address {
@@ -892,18 +925,32 @@ impl Controller {
                     state.next_retry = state.attached_at.saturating_add(MIN_RETRY_INTERVAL);
                     state.reset_after_connecting();
                 }
-                // Switch が接続を受けた後に失敗した試行は、Switch が起きていて続けて試すと通りうるので、間隔を延ばさない。
-                // 作ったときに延ばした間隔で予約した次の試行も、作ってから下限の間隔に縮める。縮めるのは待ち受けに移ったのを
-                // 見たときの 1 度だけで、後から延ばした時刻 (問い合わせの失敗等) は残す
-                if connection_state == ConnectionState::Connecting
-                    && snapshot
-                        .as_ref()
-                        .is_some_and(|snapshot| snapshot.state.reconnect_accepted)
-                {
-                    state.reconnect_retry_interval = MIN_RETRY_INTERVAL;
-                    state.next_retry = state
-                        .next_retry
-                        .min(state.attached_at.saturating_add(MIN_RETRY_INTERVAL));
+                // こちらからの試行が失敗して、待ち受けに移った
+                if connection_state == ConnectionState::Connecting {
+                    match snapshot.as_ref().and_then(|snapshot| reconnect_result(&snapshot.state)) {
+                        // Switch が起きていて続けて試すと通りうるので、間隔を延ばさない。作ったときに延ばした間隔で予約した
+                        // 次の試行も、作ってから下限の間隔に縮める。縮めるのは待ち受けに移ったのを見たときの 1 度だけで、後から
+                        // 延ばした時刻 (問い合わせの失敗等) は残す
+                        Some(ReconnectResult::Dropped) => {
+                            state.reconnect_retry_interval = MIN_RETRY_INTERVAL;
+                            state.next_retry = state
+                                .next_retry
+                                .min(state.attached_at.saturating_add(MIN_RETRY_INTERVAL));
+                            if state.dropped_timer.since.is_none() {
+                                state.dropped_timer.since = Some(now);
+                                state.restart_extended_unreachable_timer();
+                            }
+                            state.not_accepted_since_dropped = false;
+                        }
+                        // 起きている Switch も、切る合間に接続を受けないことがある。2 回続けば、スリープに入ったかもしれない
+                        Some(ReconnectResult::NotAccepted) => {
+                            if state.not_accepted_since_dropped {
+                                state.dropped_timer.since = None;
+                            }
+                            state.not_accepted_since_dropped = true;
+                        }
+                        _ => {}
+                    }
                 }
                 state.observed = (index, connection_state);
                 state.observed_since = now;
@@ -935,7 +982,7 @@ impl Controller {
         self.retry_connection(snapshot.as_ref(), connection_state, now)
     }
 
-    /// 再接続の対象と [`State::adapter_reset_delay`] つながっていなければ、controller を外してアダプタをリセットする。
+    /// [`State::unreachable_timer`] か [`State::dropped_timer`] の時間が来ていれば、controller を外してアダプタをリセットする。
     /// リセットしたら true (作り直しは、アダプタが現れ直すのを待ってから次の周期以降に行う)。見張りが `snapshot` を見た後に
     /// session の状態が変わった (Switch が接続した等) ときと、待ち受けに接続した Switch と handshake をしている間は、
     /// 始まった接続を切らないよう、次の周期に延ばす。待ち受けを作った直後も ([`State::just_started_listening`]) 延ばす。
@@ -945,15 +992,15 @@ impl Controller {
         let adapter = {
             let mut state = lock(&self.state);
             if state.mode != ConnectionMode::Reconnect || state.switch_address.is_none() {
-                state.unreachable_since = None;
-                state.adapter_reset_delay = ADAPTER_RESET_DELAY;
+                state.stop_adapter_reset_timers();
                 return false;
             }
-            let since = *state.unreachable_since.get_or_insert(now);
+            state.unreachable_timer.since.get_or_insert(now);
+            let expired = state.unreachable_timer.expired(now) || state.dropped_timer.expired(now);
             let Some(adapter) = state.adapter.clone() else {
                 return false;
             };
-            if now.saturating_sub(since) < state.adapter_reset_delay
+            if !expired
                 || snapshot.is_some_and(|snapshot| snapshot.state.phase == SessionPhase::Handshaking)
                 || state.just_started_listening(now)
             {
@@ -967,9 +1014,12 @@ impl Controller {
             if state.refresh().0.as_ref() != snapshot {
                 return false;
             }
-            let next_delay = state.adapter_reset_delay.saturating_mul(2).min(MAX_ADAPTER_RESET_DELAY);
-            state.unreachable_since = Some(now);
-            state.adapter_reset_delay = next_delay;
+            state.unreachable_timer.restart_after_reset(now);
+            state.dropped_timer.restart_after_reset(now);
+            let mut next_delay = state.unreachable_timer.delay;
+            if state.dropped_timer.since.is_some() {
+                next_delay = next_delay.min(state.dropped_timer.delay);
+            }
             if let Err(error) = reset_check {
                 warn!(
                     "the Switch has not connected; {error} (checking again in {} minutes)",
@@ -988,7 +1038,40 @@ impl Controller {
             state.session.take()
         };
         self.stop_session(previous, ReconnectResult::Stopped);
-        let result = self.bluetooth.reset_adapter(&adapter);
+        self.reset_adapter(&adapter);
+        lock(&self.state).returning_adapter = Some(adapter);
+        true
+    }
+
+    /// リセットしたアダプタが BlueZ に現れ直していなければ (driver が firmware を読み込み直せなかった等)、1 回だけリセットし
+    /// 直す。リセットし直したら true。
+    fn reset_missing_adapter(&self) -> bool {
+        let Some(adapter) = lock(&self.state).returning_adapter.clone() else {
+            return false;
+        };
+        // bluetoothd に問い合わせられなければ、次に作り直すときに確かめ直す
+        let Ok(objects) = self.bluetooth.objects() else {
+            return false;
+        };
+        lock(&self.state).returning_adapter = None;
+        if objects
+            .adapters
+            .iter()
+            .any(|visible| visible.address == adapter.address)
+        {
+            return false;
+        }
+        warn!(
+            "the Bluetooth adapter has not come back after the reset; resetting {} again",
+            adapter.path
+        );
+        self.reset_adapter(&adapter);
+        true
+    }
+
+    /// controller を外したアダプタをリセットし、次に controller を作り直す時刻を決める。
+    fn reset_adapter(&self, adapter: &Adapter) {
+        let result = self.bluetooth.reset_adapter(adapter);
         let mut state = lock(&self.state);
         state.counts.adapter_resets += 1;
         if let Err(error) = result {
@@ -999,7 +1082,6 @@ impl Controller {
         // かかりうるので、リセットを終えた時刻から数える
         state.next_retry = self.clock.now().saturating_add(MIN_RETRY_INTERVAL);
         state.reconnect_retry_interval = MIN_RETRY_INTERVAL;
-        true
     }
 
     fn retry_connection(
@@ -1036,6 +1118,9 @@ impl Controller {
                 Some(target)
             }
         };
+        if self.reset_missing_adapter() {
+            return Ok(());
+        }
         let Some(target) = target else {
             // ペアリングの待ち受け (connecting) は、作り直さずに続ける
             let next = (connection_state != ConnectionState::Connecting).then_some(SessionTarget::AnySwitch);
@@ -1149,8 +1234,21 @@ impl State {
     fn reset_after_connecting(&mut self) {
         self.error = None;
         self.reconnect_retry_interval = MIN_RETRY_INTERVAL;
-        self.unreachable_since = None;
-        self.adapter_reset_delay = ADAPTER_RESET_DELAY;
+        self.stop_adapter_reset_timers();
+    }
+
+    /// アダプタをリセットするまでの時間を計るのをやめ、延びた時間も元へ戻す。
+    fn stop_adapter_reset_timers(&mut self) {
+        self.unreachable_timer = AdapterResetTimer::stopped(ADAPTER_RESET_DELAY);
+        self.dropped_timer = AdapterResetTimer::stopped(DROPPED_ADAPTER_RESET_DELAY);
+    }
+
+    /// [`State::unreachable_timer`] がスリープの間に延びていれば、最初の時間から計り直す。延びていないときに計り直すと、短い
+    /// 間隔で呼ばれ続ける間 (`/api/reconnect` を送り続ける client 等)、リセットが起きない。
+    fn restart_extended_unreachable_timer(&mut self) {
+        if self.unreachable_timer.delay > ADAPTER_RESET_DELAY {
+            self.unreachable_timer = AdapterResetTimer::stopped(ADAPTER_RESET_DELAY);
+        }
     }
 
     /// 見張りが待ち受けを見始めてから、作り直す間隔の下限がたっていない。待ち受けを作った直後 (試行に失敗して待ち受けに
