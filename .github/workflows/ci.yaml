@@ -41,18 +41,15 @@ jobs:
       - name: Run prek
         run: mise run pre-commit
 
-      # hook は commit を GitHub API に依存させないよう offline で動くので、online の検査 (impostor commit 等) はここで行う。
-      # token はこの step にだけ渡す
-      - name: Run zizmor with online audits
-        run: mise exec -- zizmor --persona auditor --strict-collection .
-        env:
-          ZIZMOR_GITHUB_TOKEN: ${{ github.token }}
-
-      # zizmor と同じく online の検査はここで行う。strict: 照会できなかった action を黙って飛ばさない
-      - name: Run arbitre with online checks
-        run: mise exec -- arbitre --strict-exit --online=strict
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
+  # hook の zizmor・arbitre は commit を GitHub API に依存させないよう offline で動くので、online の検査はここで行う
+  actions-lint:
+    name: actions-lint
+    permissions:
+      contents: read
+    uses: msageha/.github/.github/workflows/reusable-actions-lint.yaml@fe8d7d6921ce01676e7afd1e002a3d53ec906324 # v1.3.0
+    with:
+      # renovate: depName=jdx/mise
+      mise-version: 2026.12.14
 
   # 検査の hook は API を build して動かさないので、自動で merge される依存の更新で本番の binary の build や要求の処理が
   # 壊れても prek job では検出できない。本番と同じ Debian 13 でテストを動かすよう、container で動かす
@@ -122,7 +119,7 @@ jobs:
     name: gitleaks
     permissions:
       contents: read
-    uses: msageha/.github/.github/workflows/reusable-gitleaks.yaml@2db1d409fc45155327dc531e800936ba75d757db # v1.2.0
+    uses: msageha/.github/.github/workflows/reusable-gitleaks.yaml@fe8d7d6921ce01676e7afd1e002a3d53ec906324 # v1.3.0
     with:
       # renovate: depName=jdx/mise
       mise-version: 2026.12.14

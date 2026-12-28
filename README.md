@@ -298,7 +298,7 @@ web UI (web/) を、ファイルを書き換えずに検査する (型・lint・
 
 - **Usage:** `pre-commit`
 
-全ファイルに pre-commit の hook を実行する (CI の prek job のうち online の検査を除く部分)
+全ファイルに pre-commit の hook を実行する (CI の prek job と同じ検査)
 <!-- /mise-tasks -->
 <!-- dprint-ignore-end -->
 
