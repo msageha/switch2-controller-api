@@ -8,7 +8,7 @@ min_version = "2026.11.15"
 rust = [
   { version = "1.100.1", profile = "minimal", components = "clippy,rustfmt", targets = "x86_64-unknown-linux-gnu,x86_64-unknown-linux-musl,aarch64-unknown-linux-musl" },
 ]
-prek = "0.6.1"
+prek = "0.6.2"
 arbitre = "v3.1.0"
 dprint = "0.67.1"
 fnox = "v1.54.0"
