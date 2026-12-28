@@ -18,12 +18,13 @@
       "automerge": true
     },
     {
-      "description": "verify job の Debian の image は CI でだけ使い、更新後の image で verify job が走るので、digest の更新も minor / patch の集約 PR に入れて自動 merge する (preset は pin・digest を人手でレビューする PR に分ける)",
+      "description": "verify job の Debian の image は CI でだけ使い、更新後の image で verify job が走るので、digest の更新も minor / patch の集約 PR に入れて自動 merge する (preset は pin・digest を人手でレビューする PR に分ける)。7 日の猶予は PR を作る前に Docker Hub の push の時刻で判定するが、PR の status check (renovate/stability-days) は digest の更新の公開時刻を持たず、既定 (timestamp-required) では pending から進まないので、時刻が無いときは通す",
       "matchManagers": ["github-actions"],
       "matchDatasources": ["docker"],
       "matchUpdateTypes": ["digest"],
       "groupName": "all non-major dependencies",
       "groupSlug": "all-minor-patch",
+      "minimumReleaseAgeBehaviour": "timestamp-optional",
       "automerge": true
     }
   ]
