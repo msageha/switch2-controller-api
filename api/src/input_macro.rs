@@ -9,7 +9,7 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
-use crate::named_variants::named_variants;
+use crate::all_variants::all_variants;
 
 /// 1 行の秒数の上限。長い押下や待ちは LOOP で組ませる
 pub const MAX_STEP_SECONDS: f64 = 60.0;
@@ -56,27 +56,31 @@ pub enum Button {
 }
 
 impl Button {
-    named_variants! {
-        /// macro に書く名前。
-        pub fn macro_name {
-            A => "A",
-            B => "B",
-            X => "X",
-            Y => "Y",
-            L => "L",
-            R => "R",
-            Zl => "ZL",
-            Zr => "ZR",
-            Plus => "PLUS",
-            Minus => "MINUS",
-            Home => "HOME",
-            Capture => "CAPTURE",
-            L3 => "L_STICK_PRESS",
-            R3 => "R_STICK_PRESS",
-            Up => "DPAD_UP",
-            Down => "DPAD_DOWN",
-            Left => "DPAD_LEFT",
-            Right => "DPAD_RIGHT",
+    all_variants!(pub const ALL = [
+        A, B, X, Y, L, R, Zl, Zr, Plus, Minus, Home, Capture, L3, R3, Up, Down, Left, Right,
+    ]);
+
+    /// macro に書く名前。
+    pub fn macro_name(self) -> &'static str {
+        match self {
+            Self::A => "A",
+            Self::B => "B",
+            Self::X => "X",
+            Self::Y => "Y",
+            Self::L => "L",
+            Self::R => "R",
+            Self::Zl => "ZL",
+            Self::Zr => "ZR",
+            Self::Plus => "PLUS",
+            Self::Minus => "MINUS",
+            Self::Home => "HOME",
+            Self::Capture => "CAPTURE",
+            Self::L3 => "L_STICK_PRESS",
+            Self::R3 => "R_STICK_PRESS",
+            Self::Up => "DPAD_UP",
+            Self::Down => "DPAD_DOWN",
+            Self::Left => "DPAD_LEFT",
+            Self::Right => "DPAD_RIGHT",
         }
     }
 

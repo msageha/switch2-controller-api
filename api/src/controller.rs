@@ -1,7 +1,7 @@
 //! Pro Controller として Switch 2 に接続し、接続を保ち、入力を送る。
 
 use std::collections::{HashMap, VecDeque};
-use std::fmt::Write as _;
+use std::fmt::{self, Write as _};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
@@ -13,6 +13,7 @@ use serde::Serialize;
 use tracing::{error, info, warn};
 use utoipa::ToSchema;
 
+use crate::all_variants::all_variants;
 use crate::bluetooth::{
     Adapter, Address, Bluetooth, Clock, LinkKey, LinkKeyEvent, LinkKeyEvents, Session, SessionCommand, SessionPhase,
     SessionState, SessionTarget,
@@ -20,7 +21,6 @@ use crate::bluetooth::{
 use crate::bluez::{self, BluetoothStatus};
 use crate::errors::{AdapterUnavailableError, RequestError};
 use crate::input_macro::{CYCLES_PER_SECOND, Macro};
-use crate::named_variants::named_variants;
 use crate::saved_target::{PairedKey, SavedMode, SavedTarget, SavedTargetFile, UnreadableTargetError};
 use crate::settings::MIN_RETRY_INTERVAL;
 use crate::systemd::Notifier;
@@ -68,16 +68,13 @@ pub enum ConnectionState {
 }
 
 impl ConnectionState {
-    named_variants! {
-        /// API の応答に書く名前。
-        pub(crate) fn as_str {
-            Disconnected => "disconnected",
-            Initializing => "initializing",
-            Connecting => "connecting",
-            Reconnecting => "reconnecting",
-            Connected => "connected",
-            Crashed => "crashed",
-        }
+    all_variants!(pub(crate) const ALL = [Disconnected, Initializing, Connecting, Reconnecting, Connected, Crashed]);
+}
+
+impl fmt::Display for ConnectionState {
+    /// API の応答に書く名前。
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.serialize(formatter)
     }
 }
 
@@ -99,18 +96,19 @@ pub enum ConnectionMode {
 }
 
 impl ConnectionMode {
-    named_variants! {
-        /// API の応答に書く名前。
-        pub(crate) fn as_str {
-            Reconnect => "reconnect",
-            Pairing => "pairing",
-            Stopped => "stopped",
-        }
+    all_variants!(pub(crate) const ALL = [Reconnect, Pairing, Stopped]);
+}
+
+impl fmt::Display for ConnectionMode {
+    /// API の応答に書く名前。
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.serialize(formatter)
     }
 }
 
 /// こちらから Switch へ再接続した 1 回の試行の結果。
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub(crate) enum ReconnectResult {
     /// Switch が player 番号を決めた (state が connected になった)
     Connected,
@@ -127,16 +125,13 @@ pub(crate) enum ReconnectResult {
 }
 
 impl ReconnectResult {
-    named_variants! {
-        /// メトリクスの label と journal に書く名前。
-        pub(crate) fn as_str {
-            Connected => "connected",
-            Dropped => "dropped",
-            NotAccepted => "not_accepted",
-            TimedOut => "timed_out",
-            Crashed => "crashed",
-            Stopped => "stopped",
-        }
+    all_variants!(pub(crate) const ALL = [Connected, Dropped, NotAccepted, TimedOut, Crashed, Stopped]);
+}
+
+impl fmt::Display for ReconnectResult {
+    /// メトリクスの label と journal に書く名前。
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.serialize(formatter)
     }
 }
 
@@ -658,10 +653,7 @@ impl Controller {
         let mut state = lock(&self.state);
         let (snapshot, connection_state) = state.refresh();
         let Some(snapshot) = snapshot.filter(|_| connection_state == ConnectionState::Connected) else {
-            return Err(RequestError::NotConnected(format!(
-                "controller is {}",
-                connection_state.as_str()
-            )));
+            return Err(RequestError::NotConnected(format!("controller is {connection_state}")));
         };
         if input_epoch.is_some_and(|input_epoch| input_epoch != state.input_epoch(&snapshot)) {
             return Err(RequestError::StaleInputEpoch);
@@ -1206,7 +1198,7 @@ impl State {
     /// まだ数えていない再接続の試行があれば、`result` を結果として数える。
     fn count_reconnect(&mut self, result: ReconnectResult) {
         if let Some(address) = self.uncounted_reconnect.take() {
-            info!("the attempt to reconnect to {address} ended: {}", result.as_str());
+            info!("the attempt to reconnect to {address} ended: {result}");
             *self.counts.reconnect_attempts.entry(result).or_default() += 1;
         }
     }
