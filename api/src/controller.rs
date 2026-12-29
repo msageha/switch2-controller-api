@@ -482,7 +482,7 @@ impl Controller {
         lock(&self.state).attaching = true;
         // 前の controller に接続していた Switch を、このペアリングで接続した Switch と見なさないよう、外してから mode を変える
         self.detach();
-        lock(&self.state).stop_reconnecting(ConnectionMode::Pairing);
+        lock(&self.state).mode = ConnectionMode::Pairing;
         self.save_target();
         self.attach(SessionTarget::AnySwitch)?;
         Ok(())
@@ -549,12 +549,7 @@ impl Controller {
                 self.save_target();
                 return Ok(());
             }
-            if state.switch_address != Some(address) {
-                // 前の対象とつながらなかった時間を、新しい対象に持ち越さない
-                state.stop_adapter_reset_timers();
-            }
-            state.switch_address = Some(address);
-            state.mode = ConnectionMode::Reconnect;
+            state.set_reconnect_target(address);
             break (address, bonded);
         };
         self.save_target();
@@ -571,7 +566,7 @@ impl Controller {
     pub fn disconnect(&self) {
         let _operation = lock(&self.operation);
         self.detach();
-        lock(&self.state).stop_reconnecting(ConnectionMode::Stopped);
+        lock(&self.state).mode = ConnectionMode::Stopped;
         self.save_target();
     }
 
@@ -1204,8 +1199,7 @@ impl State {
             && let Some(paired) = snapshot.state.first_connection
         {
             info!("paired with {paired}; reconnecting to it from now on");
-            self.switch_address = Some(paired);
-            self.mode = ConnectionMode::Reconnect;
+            self.set_reconnect_target(paired);
         }
         let connection_state = connection_state(&snapshot.state);
         // 失敗の理由は、作り直した後も接続するまで残す
@@ -1240,10 +1234,14 @@ impl State {
         self.stop_adapter_reset_timers();
     }
 
-    /// 再接続の対象との接続を保つのをやめ、`mode` に移る。
-    fn stop_reconnecting(&mut self, mode: ConnectionMode) {
-        self.mode = mode;
-        self.stop_adapter_reset_timers();
+    /// `address` の Switch を再接続の対象にし、mode を reconnect にする。ほかの mode から移るか、対象が替わるなら、アダプタを
+    /// リセットするまでの時間を持ち越さない。
+    fn set_reconnect_target(&mut self, address: Address) {
+        if self.mode != ConnectionMode::Reconnect || self.switch_address != Some(address) {
+            self.stop_adapter_reset_timers();
+        }
+        self.switch_address = Some(address);
+        self.mode = ConnectionMode::Reconnect;
     }
 
     /// アダプタをリセットするまでの時間を計るのをやめ、延びた時間も元へ戻す。
