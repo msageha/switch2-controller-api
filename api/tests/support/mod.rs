@@ -72,6 +72,8 @@ pub const BUTTON_INPUTS: [(&str, &str); 18] = [
     ("right", "DPAD_RIGHT"),
 ];
 pub const STICK_INPUTS: [(&str, &str); 2] = [("left", "L_STICK"), ("right", "R_STICK")];
+/// USB でないアダプタをリセットできない理由
+pub const ADAPTER_NOT_RESETTABLE: &str = "cannot reset the Bluetooth adapter hci0: it is not a USB adapter";
 /// 応答しない bluetoothd への問い合わせが打ち切られるまでの時間
 const BLUETOOTHD_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -120,6 +122,8 @@ struct World {
     /// true なら、bluetoothd は応答せず、問い合わせは期限まで待ってから失敗する
     bluetoothd_hangs: bool,
     adapter_available: bool,
+    /// false なら、アダプタは USB の機器でなく、リセットできない
+    adapter_resettable: bool,
     /// true なら、アダプタの USB のリセットは、リセットできることを確かめた後に失敗する
     adapter_reset_fails: bool,
     /// true なら、次にリセットしたアダプタは現れ直さない
@@ -159,6 +163,7 @@ impl Default for Switches {
             bluetoothd_available: true,
             bluetoothd_hangs: false,
             adapter_available: true,
+            adapter_resettable: true,
             adapter_reset_fails: false,
             next_reset_loses_adapter: false,
             adapter_resets: 0,
@@ -251,6 +256,14 @@ impl Switches {
         });
     }
 
+    /// 待ち受けている今の session に Switch が接続し、handshake を始める。[`Self::connect`] で終える。
+    pub fn start_handshake(&self) {
+        self.update_session(|state| {
+            state.handshakes += 1;
+            state.phase = SessionPhase::Handshaking;
+        });
+    }
+
     /// 今の session が、理由として `error` を残して止まる。
     pub fn crash(&self, error: &str) {
         self.update_session(|state| state.phase = SessionPhase::Crashed(error.to_owned()));
@@ -338,6 +351,10 @@ impl Switches {
         self.world().adapter_available = available;
     }
 
+    pub fn set_adapter_resettable(&self, resettable: bool) {
+        self.world().adapter_resettable = resettable;
+    }
+
     pub fn set_adapter_reset_fails(&self, fails: bool) {
         self.world().adapter_reset_fails = fails;
     }
@@ -418,6 +435,9 @@ impl Bluetooth for Switches {
     }
 
     fn check_adapter_reset(&self, _adapter: &Adapter) -> Result<(), AdapterUnavailableError> {
+        if !self.world().adapter_resettable {
+            return Err(AdapterUnavailableError(ADAPTER_NOT_RESETTABLE.to_owned()));
+        }
         Ok(())
     }
 

@@ -279,6 +279,17 @@ fn adapter_reset_that_fails_is_counted() {
 }
 
 #[test]
+fn adapter_that_cannot_be_reset_is_not_counted_as_a_reset() {
+    let api = TestApi::new();
+    api.switches.set_adapter_resettable(false);
+    let client = start_reconnecting(&api);
+    wait_for_one_check(&api.systemd);
+    api.switches.advance(10 * 60);
+    wait_until(|| client.status()["error"].is_string());
+    assert_eq!(samples(&client)[ADAPTER_RESETS], 0);
+}
+
+#[test]
 fn waiting_for_a_switch_to_connect_is_not_counted_as_a_reconnect() {
     let api = TestApi::new();
     let client = api.start_connected();
