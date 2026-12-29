@@ -9,6 +9,8 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
+use crate::all_variants::all_variants;
+
 /// 1 行の秒数の上限。長い押下や待ちは LOOP で組ませる
 pub const MAX_STEP_SECONDS: f64 = 60.0;
 /// LOOP と HOLD を展開した後の行数の上限。controller は macro を始める周期の中で展開し、その間 report の送信が止まる。
@@ -54,26 +56,9 @@ pub enum Button {
 }
 
 impl Button {
-    pub const ALL: [Self; 18] = [
-        Self::A,
-        Self::B,
-        Self::X,
-        Self::Y,
-        Self::L,
-        Self::R,
-        Self::Zl,
-        Self::Zr,
-        Self::Plus,
-        Self::Minus,
-        Self::Home,
-        Self::Capture,
-        Self::L3,
-        Self::R3,
-        Self::Up,
-        Self::Down,
-        Self::Left,
-        Self::Right,
-    ];
+    all_variants!(pub const ALL = [
+        A, B, X, Y, L, R, Zl, Zr, Plus, Minus, Home, Capture, L3, R3, Up, Down, Left, Right,
+    ]);
 
     /// macro に書く名前。
     pub fn macro_name(self) -> &'static str {

@@ -1,6 +1,6 @@
 //! 接続の状態と数えた回数を、Prometheus の text format (0.0.4) で書く。
 
-use std::fmt::Write as _;
+use std::fmt::{Display, Write as _};
 
 use crate::controller::{ConnectionCounts, ConnectionMode, ConnectionState, ReconnectResult};
 
@@ -14,14 +14,14 @@ pub(crate) fn render(state: ConnectionState, mode: ConnectionMode, counts: &Conn
         "switch2_controller_state",
         "gauge",
         "接続の状態 (/api/status の state)。今の状態の series だけが 1",
-        ConnectionState::ALL.map(|value| (label("state", value.as_str()), u64::from(value == state))),
+        ConnectionState::ALL.map(|value| (label("state", value), u64::from(value == state))),
     );
     write_metric(
         &mut text,
         "switch2_controller_mode",
         "gauge",
         "API が保とうとする接続 (/api/status の mode)。今の mode の series だけが 1",
-        ConnectionMode::ALL.map(|value| (label("mode", value.as_str()), u64::from(value == mode))),
+        ConnectionMode::ALL.map(|value| (label("mode", value), u64::from(value == mode))),
     );
     write_metric(
         &mut text,
@@ -30,7 +30,7 @@ pub(crate) fn render(state: ConnectionState, mode: ConnectionMode, counts: &Conn
         "こちらから Switch へ再接続した試行の数 (結果ごと)",
         ReconnectResult::ALL.map(|result| {
             let count = counts.reconnect_attempts.get(&result).copied().unwrap_or_default();
-            (label("result", result.as_str()), count)
+            (label("result", result), count)
         }),
     );
     write_metric(
@@ -58,7 +58,7 @@ pub(crate) fn render(state: ConnectionState, mode: ConnectionMode, counts: &Conn
 }
 
 /// `value` は escape しないので、`"`・`\`・改行を含まない値を渡す。
-fn label(name: &str, value: &str) -> String {
+fn label(name: &str, value: impl Display) -> String {
     format!("{{{name}=\"{value}\"}}")
 }
 
