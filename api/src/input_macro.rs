@@ -9,6 +9,8 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
+use crate::named_variants::named_variants;
+
 /// 1 行の秒数の上限。長い押下や待ちは LOOP で組ませる
 pub const MAX_STEP_SECONDS: f64 = 60.0;
 /// LOOP と HOLD を展開した後の行数の上限。controller は macro を始める周期の中で展開し、その間 report の送信が止まる。
@@ -54,48 +56,27 @@ pub enum Button {
 }
 
 impl Button {
-    pub const ALL: [Self; 18] = [
-        Self::A,
-        Self::B,
-        Self::X,
-        Self::Y,
-        Self::L,
-        Self::R,
-        Self::Zl,
-        Self::Zr,
-        Self::Plus,
-        Self::Minus,
-        Self::Home,
-        Self::Capture,
-        Self::L3,
-        Self::R3,
-        Self::Up,
-        Self::Down,
-        Self::Left,
-        Self::Right,
-    ];
-
-    /// macro に書く名前。
-    pub fn macro_name(self) -> &'static str {
-        match self {
-            Self::A => "A",
-            Self::B => "B",
-            Self::X => "X",
-            Self::Y => "Y",
-            Self::L => "L",
-            Self::R => "R",
-            Self::Zl => "ZL",
-            Self::Zr => "ZR",
-            Self::Plus => "PLUS",
-            Self::Minus => "MINUS",
-            Self::Home => "HOME",
-            Self::Capture => "CAPTURE",
-            Self::L3 => "L_STICK_PRESS",
-            Self::R3 => "R_STICK_PRESS",
-            Self::Up => "DPAD_UP",
-            Self::Down => "DPAD_DOWN",
-            Self::Left => "DPAD_LEFT",
-            Self::Right => "DPAD_RIGHT",
+    named_variants! {
+        /// macro に書く名前。
+        pub fn macro_name {
+            A => "A",
+            B => "B",
+            X => "X",
+            Y => "Y",
+            L => "L",
+            R => "R",
+            Zl => "ZL",
+            Zr => "ZR",
+            Plus => "PLUS",
+            Minus => "MINUS",
+            Home => "HOME",
+            Capture => "CAPTURE",
+            L3 => "L_STICK_PRESS",
+            R3 => "R_STICK_PRESS",
+            Up => "DPAD_UP",
+            Down => "DPAD_DOWN",
+            Left => "DPAD_LEFT",
+            Right => "DPAD_RIGHT",
         }
     }
 

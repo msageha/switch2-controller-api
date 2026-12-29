@@ -20,6 +20,7 @@ use crate::bluetooth::{
 use crate::bluez::{self, BluetoothStatus};
 use crate::errors::{AdapterUnavailableError, RequestError};
 use crate::input_macro::{CYCLES_PER_SECOND, Macro};
+use crate::named_variants::named_variants;
 use crate::saved_target::{PairedKey, SavedMode, SavedTarget, SavedTargetFile, UnreadableTargetError};
 use crate::settings::MIN_RETRY_INTERVAL;
 use crate::systemd::Notifier;
@@ -67,24 +68,15 @@ pub enum ConnectionState {
 }
 
 impl ConnectionState {
-    pub(crate) const ALL: [Self; 6] = [
-        Self::Disconnected,
-        Self::Initializing,
-        Self::Connecting,
-        Self::Reconnecting,
-        Self::Connected,
-        Self::Crashed,
-    ];
-
-    /// API の応答に書く名前。
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Disconnected => "disconnected",
-            Self::Initializing => "initializing",
-            Self::Connecting => "connecting",
-            Self::Reconnecting => "reconnecting",
-            Self::Connected => "connected",
-            Self::Crashed => "crashed",
+    named_variants! {
+        /// API の応答に書く名前。
+        pub(crate) fn as_str {
+            Disconnected => "disconnected",
+            Initializing => "initializing",
+            Connecting => "connecting",
+            Reconnecting => "reconnecting",
+            Connected => "connected",
+            Crashed => "crashed",
         }
     }
 }
@@ -107,14 +99,12 @@ pub enum ConnectionMode {
 }
 
 impl ConnectionMode {
-    pub(crate) const ALL: [Self; 3] = [Self::Reconnect, Self::Pairing, Self::Stopped];
-
-    /// API の応答に書く名前。
-    pub(crate) fn as_str(self) -> &'static str {
-        match self {
-            Self::Reconnect => "reconnect",
-            Self::Pairing => "pairing",
-            Self::Stopped => "stopped",
+    named_variants! {
+        /// API の応答に書く名前。
+        pub(crate) fn as_str {
+            Reconnect => "reconnect",
+            Pairing => "pairing",
+            Stopped => "stopped",
         }
     }
 }
@@ -137,24 +127,15 @@ pub(crate) enum ReconnectResult {
 }
 
 impl ReconnectResult {
-    pub(crate) const ALL: [Self; 6] = [
-        Self::Connected,
-        Self::Dropped,
-        Self::NotAccepted,
-        Self::TimedOut,
-        Self::Crashed,
-        Self::Stopped,
-    ];
-
-    /// メトリクスの label と journal に書く名前。
-    pub(crate) fn as_str(self) -> &'static str {
-        match self {
-            Self::Connected => "connected",
-            Self::Dropped => "dropped",
-            Self::NotAccepted => "not_accepted",
-            Self::TimedOut => "timed_out",
-            Self::Crashed => "crashed",
-            Self::Stopped => "stopped",
+    named_variants! {
+        /// メトリクスの label と journal に書く名前。
+        pub(crate) fn as_str {
+            Connected => "connected",
+            Dropped => "dropped",
+            NotAccepted => "not_accepted",
+            TimedOut => "timed_out",
+            Crashed => "crashed",
+            Stopped => "stopped",
         }
     }
 }

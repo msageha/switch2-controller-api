@@ -8,6 +8,7 @@ pub mod controller;
 pub mod errors;
 pub mod input_macro;
 mod metrics;
+mod named_variants;
 pub mod saved_target;
 pub mod settings;
 pub mod system;
