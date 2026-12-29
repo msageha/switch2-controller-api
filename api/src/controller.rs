@@ -482,7 +482,7 @@ impl Controller {
         lock(&self.state).attaching = true;
         // 前の controller に接続していた Switch を、このペアリングで接続した Switch と見なさないよう、外してから mode を変える
         self.detach();
-        lock(&self.state).mode = ConnectionMode::Pairing;
+        lock(&self.state).stop_reconnecting(ConnectionMode::Pairing);
         self.save_target();
         self.attach(SessionTarget::AnySwitch)?;
         Ok(())
@@ -549,6 +549,10 @@ impl Controller {
                 self.save_target();
                 return Ok(());
             }
+            if state.switch_address != Some(address) {
+                // 前の対象とつながらなかった時間を、新しい対象に持ち越さない
+                state.stop_adapter_reset_timers();
+            }
             state.switch_address = Some(address);
             state.mode = ConnectionMode::Reconnect;
             break (address, bonded);
@@ -567,7 +571,7 @@ impl Controller {
     pub fn disconnect(&self) {
         let _operation = lock(&self.operation);
         self.detach();
-        lock(&self.state).mode = ConnectionMode::Stopped;
+        lock(&self.state).stop_reconnecting(ConnectionMode::Stopped);
         self.save_target();
     }
 
@@ -992,7 +996,6 @@ impl Controller {
         let adapter = {
             let mut state = lock(&self.state);
             if state.mode != ConnectionMode::Reconnect || state.switch_address.is_none() {
-                state.stop_adapter_reset_timers();
                 return false;
             }
             state.unreachable_timer.since.get_or_insert(now);
@@ -1234,6 +1237,12 @@ impl State {
     fn reset_after_connecting(&mut self) {
         self.error = None;
         self.reconnect_retry_interval = MIN_RETRY_INTERVAL;
+        self.stop_adapter_reset_timers();
+    }
+
+    /// 再接続の対象との接続を保つのをやめ、`mode` に移る。
+    fn stop_reconnecting(&mut self, mode: ConnectionMode) {
+        self.mode = mode;
         self.stop_adapter_reset_timers();
     }
 
